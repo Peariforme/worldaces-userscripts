@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – copier le draft
 // @namespace    peariforme.worldaces
-// @version      1.1.0.202611181441
+// @version      1.1.0.202611121408
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-copy.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-copy.user.js
 // @description  Copie dans le presse-papier le choix de draft que la page a déjà chargé. Aucune requête vers le site, aucun en-tête lu.
