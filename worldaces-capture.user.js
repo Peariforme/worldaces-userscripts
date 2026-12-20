@@ -1,0 +1,445 @@
+// ==UserScript==
+// @name         WorldAces – capture locale des matchs
+// @namespace    peariforme.worldaces
+// @version      0.5.1.202612021721
+// @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-capture.user.js
+// @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-capture.user.js
+// @description  Copie vers le serveur local (127.0.0.1) les réponses que la page charge déjà. Tournée : ouvre lentement, un par un, les play-by-play pas encore capturés (comme un clic ; le script ne fait lui-même aucune requête au site). Aucun en-tête lu.
+// @match        https://worldaces.site/*
+// @run-at       document-start
+// @grant        unsafeWindow
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @connect      127.0.0.1
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ---- Réglages -------------------------------------------------------------
+  const SERVER = 'http://127.0.0.1:8787';
+  const API_HOST = 'api.worldaces.site';
+  /** Phase de découverte : journalise méthode + chemin de chaque appel API (jamais les en-têtes). */
+  const LOG_API_CALLS = true;
+  const MAX_QUEUE = 40;
+
+  // Ce qu'on capture. Tout le reste est ignoré.
+  const RULES = [
+    { kind: 'match', method: /^GET$/, path: /^\/match\/[A-Za-z0-9-]+\/detail$/ },
+    { kind: 'team', method: /^GET$/, path: /^\/team\/manage$/ },
+    { kind: 'tactic-read', method: /^GET$/, path: /tactic|preset/i },
+    { kind: 'tactic-write', method: /^(POST|PUT|PATCH)$/, path: /^\/team\// },
+  ];
+  // Ceinture et bretelles : jamais de chemin d'authentification.
+  const FORBIDDEN = /\/(auth|login|logout|token|session|oauth|register|signup|password|me)(\/|$)/i;
+
+  const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  const TAG = '[wa-capture]';
+
+  function parse(url) {
+    try { return new URL(url, W.location.href); } catch (e) { return null; }
+  }
+
+  function match(url, method) {
+    const u = parse(url);
+    if (!u || u.hostname !== API_HOST) return null;
+    if (LOG_API_CALLS) console.debug(TAG, method, u.pathname);
+    if (FORBIDDEN.test(u.pathname)) return null;
+    const det = /^\/match\/([A-Za-z0-9-]+)\/detail$/.exec(u.pathname);
+    if (det) detailRequested.add(det[1]);
+    for (const r of RULES) if (r.method.test(method) && r.path.test(u.pathname)) return r.kind;
+    return null;
+  }
+
+  function toJson(text) {
+    if (typeof text !== 'string') return text;
+    try { return JSON.parse(text); } catch (e) { return text; }
+  }
+
+  // ---- Envoi vers le serveur local (+ file d'attente si éteint) --------------
+  function post(payload) {
+    return new Promise(function (resolve) {
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: SERVER + '/capture',
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify(payload),
+        timeout: 15000,
+        onload: function (r) { resolve(r.status >= 200 && r.status < 500); },
+        onerror: function () { resolve(false); },
+        ontimeout: function () { resolve(false); },
+      });
+    });
+  }
+
+  function loadQueue() { try { return GM_getValue('queue', []) || []; } catch (e) { return []; } }
+  function saveQueue(q) { GM_setValue('queue', q.slice(-MAX_QUEUE)); }
+
+  let flushing = false;
+  async function flush() {
+    if (flushing) return;
+    flushing = true;
+    try {
+      let q = loadQueue();
+      while (q.length) {
+        if (!(await post(q[0]))) break;
+        q = loadQueue().slice(1);
+        saveQueue(q);
+      }
+    } finally { flushing = false; }
+  }
+
+  async function emit(kind, url, method, status, bodyText, requestBody) {
+    const u = parse(url);
+    const tourId = kind === 'match' && /\/match\/([A-Za-z0-9-]+)\/detail$/.exec(u.pathname);
+    if (tourId && status >= 400) { tourSignal(tourId[1], { error: status }); return; }
+    // La page a reçu le match : la tournée peut continuer sans attendre l'enregistrement local
+    // (s'il échoue, `localDown` arrête la tournée au match suivant ; la capture reste en file).
+    if (tourId) tourSignal(tourId[1], { ok: true });
+    const payload = {
+      url: u.origin + u.pathname, // pas de query string
+      method: method,
+      status: status,
+      capturedAt: new Date().toISOString(),
+      pageUrl: W.location.origin + W.location.pathname,
+      body: toJson(bodyText),
+      requestBody: requestBody === undefined ? undefined : toJson(requestBody),
+    };
+    if (await post(payload)) {
+      badge('capturé : ' + kind);
+      const mid = kind === 'match' && /\/match\/([A-Za-z0-9-]+)\/detail$/.exec(u.pathname);
+      if (mid) { captured.add(mid[1]); markLinks(true); }
+      localDown = false;
+      flush();
+    } else {
+      const q = loadQueue(); q.push(payload); saveQueue(q);
+      badge('serveur éteint – ' + kind + ' en attente (' + Math.min(q.length, MAX_QUEUE) + ')', true);
+      if (tourId) localDown = true;
+    }
+  }
+
+  // ---- Marqueurs « déjà capturé » sur les liens de match (Fixtures, etc.) -----
+  // Liste fournie par le serveur LOCAL ; on ne fait qu'annoter le DOM déjà affiché.
+  const captured = new Set();
+  function refreshCaptured() {
+    GM_xmlhttpRequest({
+      method: 'GET', url: SERVER + '/captured', timeout: 5000,
+      onload: function (r) {
+        try { (JSON.parse(r.responseText).matches || []).forEach(function (id) { captured.add(id); }); markLinks(true); } catch (e) {}
+      },
+    });
+  }
+  const MATCH_LINK = /\/match\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+  const pending = new Set(); // matchs pas encore capturés, vus dans les liens de la page
+  function markLinks(force) {
+    if (!document.body) return;
+    pending.clear();
+    document.querySelectorAll('[href*="/match/"]').forEach(function (a) {
+      const m = MATCH_LINK.exec(a.getAttribute('href') || '');
+      if (!m) return;
+      const done = captured.has(m[1]);
+      if (!done) pending.add(m[1]);
+      let mark = a.querySelector(':scope > .wa-capture-mark');
+      if (mark && !force && mark.dataset.done === String(done)) return;
+      if (!mark) { mark = document.createElement('span'); mark.className = 'wa-capture-mark'; a.appendChild(mark); }
+      mark.dataset.done = String(done);
+      mark.textContent = done ? ' ✓' : ' •';
+      mark.title = done ? 'WA : match déjà capturé' : 'WA : pas encore capturé (ouvrir le play-by-play)';
+      mark.style.cssText = 'font:bold 11px system-ui;margin-left:4px;color:' + (done ? '#059669' : '#9ca3af');
+    });
+    tourPanel();
+  }
+  let markTimer = null;
+  new MutationObserver(function (muts) {
+    // Ignore nos propres ajouts pour ne pas boucler.
+    if (muts.every(function (m) { return [].every.call(m.addedNodes, function (n) { return n.classList && n.classList.contains('wa-capture-mark'); }); })) return;
+    clearTimeout(markTimer); markTimer = setTimeout(function () { markLinks(false); }, 300);
+  }).observe(document, { childList: true, subtree: true });
+
+  // ---- Petit badge discret ---------------------------------------------------
+  function badge(text, warn) {
+    console.info(TAG, text);
+    const show = function () {
+      const el = document.createElement('div');
+      el.textContent = 'WA · ' + text;
+      el.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:4px 10px;' +
+        'border-radius:6px;font:12px system-ui;color:#fff;pointer-events:none;opacity:.9;background:' +
+        (warn ? '#b45309' : '#047857');
+      document.body.appendChild(el);
+      setTimeout(function () { el.remove(); }, 3000);
+    };
+    if (document.body) show(); else document.addEventListener('DOMContentLoaded', show, { once: true });
+  }
+
+  // ---- Tournée : ouvre un par un les play-by-play pas encore capturés ----------
+  // Le script ne fait AUCUNE requête au site : il navigue vers /match/{id}/play-by-play (comme
+  // un clic), la page charge elle-même le détail, que la capture ci-dessus copie. Lent exprès
+  // (le site plante si on enchaîne trop vite) : une page à la fois, pause aléatoire entre deux,
+  // arrêt au premier signe de surcharge (HTTP 429 / 5xx) ou si le serveur local ne répond pas.
+  // L'état est gardé dans le stockage du gestionnaire : la tournée reprend après un rechargement.
+  const TOUR = {
+    max: 100,           // matchs par tournée
+    // Pause adaptative entre deux matchs (ms) : départ `pauseStart`, × `faster` après chaque
+    // match capturé (jusqu'à `pauseMin`), × `slower` quand une page ne charge pas (jusqu'à
+    // `pauseMax`). ±20 % de hasard.
+    pauseStart: 1000,
+    pauseMin: 1000,
+    pauseMax: 30000,
+    faster: 0.85,
+    slower: 2,
+    retries: 2,         // nouvelles tentatives d'un match dont la page n'a pas chargé
+    maxFails: 4,        // échecs d'affilée avant d'arrêter la tournée (site saturé)
+    wait: 20000,        // attente de la capture d'un match
+    spaWait: 10000,     // navigation sans rechargement : si la page n'a rien chargé, on recharge
+    skipHours: 12,      // un match ignoré n'est plus proposé pendant ce temps
+    // Limite du site (« you opened too many matches in a short time », ou HTTP 429) : pause
+    // d'au moins `limitPause`, et la pause ne redescend plus sous `limitFloor` × celle qui a
+    // déclenché la limite pendant le reste de la tournée.
+    limitPause: 65000,  // le site demande « Wait a minute »
+    limitFloor: 1.5,
+  };
+  const LIMIT_TEXT = /too many matches|opened a lot of matches|opened too many/i;
+  const VERSION = '0.5.1';
+  let localDown = false;              // dernier enregistrement local en échec
+  const detailRequested = new Set(); // ids dont la page a demandé le détail (cf. match())
+  const waiters = new Map();
+  const results = new Map(); // réponse arrivée avant que la tournée l'attende
+  function tourSignal(id, res) { const w = waiters.get(id); if (w) { waiters.delete(id); w(res); } else results.set(id, res); }
+  /** Réponse 429 d'un appel API quelconque pendant une tournée : le match en cours est limité. */
+  function limitSignal() { const t = getTour(); if (t && t.ids.length) tourSignal(t.ids[0], { error: 429 }); }
+  /** La page affiche le message de limite du site. */
+  const limitShown = () => !!document.body && LIMIT_TEXT.test(document.body.innerText || '');
+  const getTour = () => GM_getValue('tour', null);
+  const setTour = (t) => (t ? GM_setValue('tour', t) : GM_deleteValue('tour'));
+  const pbp = (id) => '/match/' + id + '/play-by-play';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function skipped() {
+    const s = GM_getValue('tourSkip', {}) || {};
+    for (const k of Object.keys(s)) if (Date.now() - s[k] > TOUR.skipHours * 3600e3) delete s[k];
+    return s;
+  }
+  function health() {
+    return new Promise(function (resolve) {
+      GM_xmlhttpRequest({ method: 'GET', url: SERVER + '/health', timeout: 4000,
+        onload: function (r) { resolve(r.status === 200); }, onerror: function () { resolve(false); }, ontimeout: function () { resolve(false); } });
+    });
+  }
+  /** Navigation sans rechargement (le routeur de la page suit popstate) : moins de requêtes. */
+  function go(path) {
+    const st = W.history.state;
+    const idx = st && typeof st.idx === 'number' ? st.idx + 1 : 0;
+    W.history.pushState({ usr: null, key: Math.random().toString(36).slice(2, 10), idx: idx }, '', path);
+    W.dispatchEvent(new PopStateEvent('popstate', { state: W.history.state }));
+  }
+
+  let running = false, tourStatus = '';
+  function setStatus(s) { tourStatus = s; tourPanel(); }
+  async function runTour() {
+    if (running) return;
+    running = true;
+    try {
+      for (;;) {
+        let t = getTour();
+        if (!t) break;
+        if (localDown) {
+          setTour(null);
+          badge('tournée arrêtée : serveur local éteint (captures en attente)', true);
+          break;
+        }
+        if (!t.ids.length) {
+          setTour(null);
+          badge('tournée finie : ' + t.ok + ' capturé(s), ' + t.skip + ' ignoré(s)');
+          if (t.back && W.location.pathname !== t.back) go(t.back);
+          break;
+        }
+        const id = t.ids[0];
+        // Nouvelle tentative d'un match déjà ouvert : il faut vraiment recharger la page.
+        if (t.reload && W.location.pathname === pbp(id) && !captured.has(id)) {
+          t.reload = false; setTour(t);
+          W.location.assign(pbp(id));
+          return;
+        }
+        if (W.location.pathname !== pbp(id)) {
+          setStatus('ouverture du match ' + (t.ok + t.skip + 1));
+          go(pbp(id));
+          // On continue dès que la page a demandé le détail (au plus spaWait).
+          for (let w = 0; w < TOUR.spaWait && !detailRequested.has(id) && !captured.has(id) && !results.has(id) && !limitShown() && getTour(); w += 250) await sleep(250);
+          if (!getTour()) break;
+          // La page n'a pas suivi la navigation : vrai chargement (la tournée reprend ensuite).
+          if (!detailRequested.has(id) && !captured.has(id) && !results.has(id) && !limitShown()) { W.location.assign(pbp(id)); return; }
+        }
+        setStatus('capture…');
+        const early = results.get(id);
+        results.delete(id);
+        let res = early || (captured.has(id) ? { ok: true } : limitShown() ? { error: 429 } : await Promise.race([
+          new Promise(function (r) { waiters.set(id, r); }),
+          sleep(TOUR.wait).then(function () { return { timeout: true }; }),
+          // Message de limite affiché par la page (sans appel au détail).
+          (async function () { while (waiters.has(id) && !limitShown()) await sleep(500); return limitShown() ? { error: 429 } : new Promise(function () {}); })(),
+        ]));
+        waiters.delete(id);
+        t = getTour();
+        if (!t) break; // arrêtée entre-temps
+        t.pause = t.pause || TOUR.pauseStart;
+        t.tries = t.tries || {};
+        // Surcharge : la page a demandé le match sans réponse, ou le site répond 429 / 5xx. Une
+        // page qui n'a même pas demandé de détail est un match pas joué : ignoré sans ralentir.
+        const overload = (res.timeout && detailRequested.has(id)) || res.error === 429 || res.error >= 500;
+        if (res.ok) {
+          t.ids.shift(); t.ok++; t.fails = 0;
+          t.pause = Math.max(TOUR.pauseMin, t.floor || 0, t.pause * TOUR.faster);
+        } else if (overload) {
+          // Page pas chargée ou site qui sature : on ralentit et on retente le même match.
+          t.fails = (t.fails || 0) + 1;
+          if (res.error === 429) {
+            // Limite du site : on ne redescend plus sous ce rythme (× limitFloor).
+            t.floor = Math.min(TOUR.pauseMax, Math.max(t.floor || 0, t.pause * TOUR.limitFloor));
+            t.limitWait = TOUR.limitPause;
+          }
+          t.pause = Math.min(TOUR.pauseMax, Math.max(t.floor || 0, t.pause * TOUR.slower));
+          if (t.fails >= TOUR.maxFails) {
+            setTour(null);
+            badge('tournée arrêtée : le site ne suit plus (' + (res.timeout ? 'pages qui ne chargent pas' : 'réponse ' + res.error) + ')', true);
+            break;
+          }
+          t.tries[id] = (t.tries[id] || 0) + 1;
+          if (t.tries[id] > TOUR.retries) {
+            t.ids.shift(); t.skip++;
+            const s = skipped(); s[id] = Date.now(); GM_setValue('tourSkip', s);
+          } else t.reload = true;
+        } else {
+          // Autre erreur (404… : match pas joué) : ignoré sans ralentir.
+          t.ids.shift(); t.skip++;
+          const s = skipped(); s[id] = Date.now(); GM_setValue('tourSkip', s);
+        }
+        setTour(t);
+        if (!t.ids.length) continue;
+        // Après une limite du site : longue pause unique avant de retenter.
+        const pause = Math.max(t.limitWait || 0, t.pause * (0.8 + Math.random() * 0.4));
+        const why = t.limitWait ? 'limite du site · ' : '';
+        if (t.limitWait) { t.limitWait = 0; setTour(t); }
+        for (let left = pause; left > 0 && getTour(); left -= 250) {
+          setStatus(why + 'pause ' + (t.pause / 1000).toFixed(1) + ' s · prochain dans ' + (left / 1000).toFixed(1) + ' s');
+          await sleep(Math.min(250, left));
+        }
+      }
+    } finally { running = false; setStatus(''); }
+  }
+  async function startTour(ids) {
+    if (!(await health())) { badge('serveur local éteint : lance npm run capture', true); return; }
+    const list = ids.slice(0, TOUR.max);
+    setTour({ ids: list, total: list.length, ok: 0, skip: 0, back: W.location.pathname });
+    runTour();
+  }
+
+  // Panneau en bas à gauche : lancer / suivre / arrêter. Ses nœuds portent la classe
+  // wa-capture-mark pour que l'observateur de la page les ignore (pas de boucle).
+  let panel = null, panelKey = '';
+  function tourPanel() {
+    if (!document.body) return;
+    const t = getTour();
+    const sk = t ? {} : skipped();
+    const ids = t ? [] : [...pending].filter(function (id) { return !sk[id]; });
+    const key = t ? 'run|' + (t.ok + t.skip) + '|' + t.total + '|' + tourStatus : 'idle|' + ids.length + '|' + Object.keys(sk).length;
+    if (key === panelKey && panel && panel.isConnected) return;
+    panelKey = key;
+    if (!panel || !panel.isConnected) {
+      panel = document.createElement('div');
+      panel.className = 'wa-capture-mark';
+      panel.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;display:flex;gap:6px;align-items:center;font:12px system-ui';
+      document.body.appendChild(panel);
+    }
+    panel.textContent = '';
+    const el = function (tag, text, css, onclick) {
+      const e = document.createElement(tag);
+      e.className = 'wa-capture-mark';
+      e.textContent = text;
+      e.style.cssText = 'padding:4px 10px;border-radius:6px;border:0;color:#fff;' + css;
+      if (onclick) e.onclick = onclick;
+      panel.appendChild(e);
+    };
+    if (t) {
+      el('span', 'WA v' + VERSION + ' · tournée ' + (t.ok + t.skip) + '/' + t.total + (tourStatus ? ' · ' + tourStatus : ''), 'background:#1d4ed8');
+      el('button', '■ Arrêter', 'background:#b91c1c;cursor:pointer', function () { setTour(null); badge('tournée arrêtée'); tourPanel(); });
+    } else {
+      if (ids.length) el('button', '▶ Capturer ' + Math.min(ids.length, TOUR.max) + ' match(s) non capturé(s)', 'background:#047857;cursor:pointer', function () { startTour(ids); });
+      // Matchs de la page sautés lors d'une tournée (pas joués… ou sautés à tort) : les remettre.
+      const nSk = [...pending].filter(function (id) { return sk[id]; }).length;
+      if (nSk) el('button', '↺ ' + nSk + ' ignoré(s)', 'background:#6b7280;cursor:pointer', function () { GM_deleteValue('tourSkip'); panelKey = ''; tourPanel(); });
+    }
+    panel.style.display = panel.childNodes.length ? 'flex' : 'none';
+  }
+
+  // ---- Hook fetch ------------------------------------------------------------
+  const origFetch = W.fetch;
+  W.fetch = function (input, init) {
+    let kind = null, url = '', method = 'GET', reqBody;
+    try {
+      url = typeof input === 'string' ? input : (input && (input.href || input.url)) || '';
+      method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      kind = match(url, method);
+      if (kind === 'tactic-write') {
+        if (init && typeof init.body === 'string') reqBody = Promise.resolve(init.body);
+        else if (input && typeof input.clone === 'function') reqBody = input.clone().text().catch(function () { return undefined; });
+      }
+    } catch (e) { kind = null; }
+
+    const p = origFetch.apply(this, arguments);
+    // Limite du site sur n'importe quel appel API pendant une tournée.
+    p.then(function (res) { if (res.status === 429 && /api\.worldaces\.site/.test(url)) limitSignal(); }, function () {});
+    if (kind) {
+      p.then(function (res) {
+        return Promise.all([res.clone().text(), reqBody]).then(function (r) {
+          emit(kind, url, method, res.status, r[0], r[1]);
+        });
+      }).catch(function (e) { console.warn(TAG, 'fetch non capturé', e); });
+    }
+    return p;
+  };
+
+  // ---- Hook XMLHttpRequest ---------------------------------------------------
+  const XHR = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
+  if (XHR) {
+    const meta = new WeakMap();
+    const origOpen = XHR.open, origSend = XHR.send;
+    XHR.open = function (method, url) {
+      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url) }); } catch (e) {}
+      return origOpen.apply(this, arguments);
+    };
+    XHR.send = function (body) {
+      try {
+        const m = meta.get(this);
+        const kind = m && match(m.url, m.method);
+        if (m && /api\.worldaces\.site/.test(m.url)) {
+          const x = this;
+          x.addEventListener('load', function () { if (x.status === 429) limitSignal(); });
+        }
+        if (kind) {
+          const reqBody = kind === 'tactic-write' && typeof body === 'string' ? body : undefined;
+          const xhr = this;
+          xhr.addEventListener('load', function () {
+            try {
+              const t = xhr.responseType;
+              const text = t === '' || t === 'text' ? xhr.responseText : t === 'json' ? xhr.response : undefined;
+              if (text !== undefined) emit(kind, m.url, m.method, xhr.status, text, reqBody);
+            } catch (e) { console.warn(TAG, 'xhr non capturé', e); }
+          });
+        }
+      } catch (e) {}
+      return origSend.apply(this, arguments);
+    };
+  }
+
+  console.info(TAG, 'hooks installés');
+  flush();
+  refreshCaptured();
+  setInterval(refreshCaptured, 120000);
+  // Tournée en cours (après un rechargement) : on la reprend une fois la page prête.
+  if (getTour()) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', runTour, { once: true });
+    else runTour();
+  }
+  setInterval(function () { if (loadQueue().length) flush(); }, 60000);
+})();

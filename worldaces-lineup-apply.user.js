@@ -1,0 +1,553 @@
+// ==UserScript==
+// @name         WorldAces – appliquer une lineup
+// @namespace    peariforme.worldaces
+// @version      1.11.0.202612171611
+// @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-apply.user.js
+// @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-apply.user.js
+// @description  Charge un plan de lineup complet (généré par src/lineup-plan) dans l'écran de formation : la page affiche le plan comme s'il était enregistré, tu vérifies, puis tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
+// @match        https://worldaces.site/*
+// @run-at       document-start
+// @inject-into  page
+// @sandbox      raw
+// @grant        none
+// ==/UserScript==
+
+// Navigateurs : Violentmonkey lit @inject-into page, Tampermonkey (Chrome) lit @sandbox raw ;
+// les deux font tourner le script DANS la page (nécessaire : Response, JSON et React de la page).
+// Contextes (v1.8) : event ({config}), ligue (/team/manage → team.tactics + preset actif), WNL
+// (/team/manage de l'équipe nationale + /events) ; cf. injectTargets.
+
+// Plan : JSON produit par `src/lineup-plan/cli.ts` (job summary de l'analyse), joueurs par
+// noms. Champs : lineup {"0" libéro, "1"-"6" zones}, bench, secondLibero, liberoReplacements,
+// liberoSub {band}, rotationSystem, designatedSetters, emergencySetterOrder, substitutionBand,
+// designatedSubs [{starter, bench, band, waitForServeTurn, subBackWaitForServeTurn}],
+// inheritSubs, injuryReplacements [{starter, replacement, backfill?}],
+// liberoInjury {preMatchReplacement, secondLiberoBackfill?},
+// offensivePreferences [{rotation, priorities {nom: niveau}, tempos {nom: 'FAST'}, secondBallAttack?}]
+// (high = absent ; secondBallAttack = deuxième main du passeur, v1.9, absent = défaut du jeu),
+// receive {rot: {zone: bool}}, receiveByPlayer {rot: {nom: bool}},
+// blocking {phase: {rot: {zone: bool}}}, blockingPreferences [{rotation, noBlock {phase: [noms]}, commit}],
+// positions {coords, attackContact, liberoCoords} (placements par phase → rotation → zone).
+//
+// Fonctionnement : armé, le script recharge la page et place le plan dans la config que la
+// page LIT : toute config de formation de la même équipe dans les réponses des 20 s qui suivent
+// la première trouvée (event {config}, ligue team.tactics + preset actif, WNL…), jamais un preset
+// inactif ni l'autre contexte (cf. injectTargets). L'écran affiche donc le plan comme déjà
+// enregistré : le bouton Enregistrer reste grisé. On fait une petite retouche (n'importe quel réglage), on
+// enregistre, et le script remet le plan dans l'envoi ({tactics: …}) : la retouche est annulée.
+// Comme l'écran affiche déjà le plan, l'envoi reste cohérent (pas d'erreur d'héritage).
+//
+// Enregistrer actif sans retouche (v1.1) : la page est en React. Après le rechargement, le script
+// cherche dans l'arbre React l'état (useState / useReducer) qui contient la config. Constat
+// (12/11/2026) : écrire dedans ne change pas l'affichage mais active Enregistrer ; c'est donc la
+// référence « enregistrée ». S'il n'y en a qu'un, le script y remet l'ancienne config du serveur :
+// l'écran (le plan) diffère de la référence et Enregistrer s'active. Sinon : petite retouche.
+
+(function () {
+  'use strict';
+  const API = 'https://api.worldaces.site';
+  const PAGE = /^\/(events\/lineup|team\/manage\/formation|wnl\/manage\/lineup\/formation)/;
+  const FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
+  const ARM_MS = 3 * 60 * 1000;   // l'injection reste armée 3 min (le temps du rechargement)
+  const FIX_MS = 30 * 60 * 1000;  // l'envoi est corrigé pendant 30 min après l'injection
+  const STORE_NAMES = 'wa-apply-names';
+  const STORE_PLAN = 'wa-apply-plan';
+  const STORE_ARMED = 'wa-apply-armed';
+  const STORE_STATUS = 'wa-apply-status';
+
+  const oStringify = JSON.stringify;
+  function load(key, def) { try { const v = JSON.parse(localStorage.getItem(key)); return v === null ? def : v; } catch (e) { return def; } }
+  function save(key, val) { try { localStorage.setItem(key, oStringify(val)); } catch (e) {} }
+
+  const names = new Map(Object.entries(load(STORE_NAMES, {}))); // id → "Prénom Nom"
+  let planText = load(STORE_PLAN, null);
+  let resolved = null;
+  let problems = [];
+  let status = load(STORE_STATUS, '');
+  const isArmed = () => load(STORE_ARMED, 0) > Date.now();
+  function setStatus(s) { status = s; save(STORE_STATUS, s); refresh(); }
+
+  // ---- 1. Apprendre les ids des joueurs dans les réponses que la page charge déjà ------
+  function indexPlayers(v, depth) {
+    if (depth > 8 || !v || typeof v !== 'object') return;
+    if (Array.isArray(v)) { v.forEach((x) => indexPlayers(x, depth + 1)); return; }
+    if (typeof v.id === 'string' && v.name && typeof v.name.first === 'string') names.set(v.id, v.name.first + ' ' + v.name.last);
+    for (const k of Object.keys(v)) indexPlayers(v[k], depth + 1);
+  }
+  let saveTimer = null;
+  function learned() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      const obj = {};
+      [...names.entries()].slice(-600).forEach(([k, v]) => { obj[k] = v; });
+      save(STORE_NAMES, obj);
+      resolvePlan(); refresh();
+    }, 300);
+  }
+
+  // ---- 2. Plan (noms) → ids ------------------------------------------------------------
+  const norm = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  function findId(label) {
+    if (UUID.test(String(label))) return String(label);
+    const q = norm(label);
+    const all = [...names.entries()];
+    let hits = all.filter(([, n]) => norm(n) === q);
+    if (!hits.length) hits = all.filter(([, n]) => norm(n).endsWith(' ' + q));
+    const ids = [...new Set(hits.map(([id]) => id))];
+    if (ids.length === 1) return ids[0];
+    problems.push(label + (ids.length ? ' (ambigu)' : ' (introuvable)'));
+    return null;
+  }
+  function resolvePlan() {
+    resolved = null; problems = [];
+    if (!planText) return;
+    let p;
+    try { p = JSON.parse(planText); } catch (e) { problems.push('plan illisible (JSON)'); return; }
+    const r = { slots: {}, raw: p };
+    for (const k of ['0', '1', '2', '3', '4', '5', '6']) {
+      if (!p.lineup || !p.lineup[k]) { problems.push('emplacement ' + k + ' vide'); continue; }
+      r.slots[k] = findId(p.lineup[k]);
+    }
+    r.bench = (p.bench || []).map(findId);
+    if (p.secondLibero) r.secondLibero = findId(p.secondLibero);
+    if (p.liberoReplacements) r.liberoReplacements = p.liberoReplacements.map(findId);
+    if (p.designatedSetters) r.designatedSetters = p.designatedSetters.map(findId);
+    if (p.emergencySetterOrder) r.emergencySetterOrder = p.emergencySetterOrder.map(findId);
+    if (p.designatedSubs) {
+      r.designatedSubs = p.designatedSubs.map((d) => ({
+        starter: findId(d.starter), bench: findId(d.bench), band: d.band || 'TIRED', backBand: d.subBackBand === null ? null : (d.subBackBand || d.band || 'TIRED'),
+        wait: d.waitForServeTurn !== false, waitBack: !!d.subBackWaitForServeTurn,
+      }));
+    }
+    if (p.injuryReplacements) {
+      r.injuryReplacements = p.injuryReplacements.map((x) => {
+        const o = { starterId: findId(x.starter), replacementId: findId(x.replacement) };
+        if (x.backfill) o.benchBackfillId = findId(x.backfill);
+        return o;
+      });
+    }
+    if (p.liberoInjury) {
+      r.liberoInjury = { preMatchReplacementId: findId(p.liberoInjury.preMatchReplacement) };
+      if (p.liberoInjury.secondLiberoBackfill) r.liberoInjury.secondLiberoBackfillId = findId(p.liberoInjury.secondLiberoBackfill);
+    }
+    const byId = (m) => Object.fromEntries(Object.entries(m || {}).map(([n, v]) => [findId(n), v]));
+    if (p.offensivePreferences) {
+      r.offensivePreferences = p.offensivePreferences.map((o) => {
+        const x = { rotation: o.rotation, priorities: byId(o.priorities) };
+        if (o.tempos) x.tempos = byId(o.tempos);
+        if (typeof o.secondBallAttack === 'boolean') x.secondBallAttack = o.secondBallAttack;
+        return x;
+      });
+    }
+    if (p.receiveByPlayer) r.receiveByPlayer = Object.fromEntries(Object.entries(p.receiveByPlayer).map(([rot, m]) => [rot, byId(m)]));
+    if (p.blockingPreferences) {
+      r.blockingPreferences = p.blockingPreferences.map((b) => ({
+        rotation: b.rotation,
+        noBlock: Object.fromEntries(Object.entries(b.noBlock || {}).map(([ph, ns]) => [ph, ns.map(findId)])),
+        commit: {},
+      }));
+    }
+    const used = [...Object.values(r.slots), ...r.bench, r.secondLibero].filter(Boolean);
+    const dup = used.filter((id, i) => used.indexOf(id) !== i);
+    if (dup.length) problems.push('en double : ' + [...new Set(dup)].map((id) => names.get(id)).join(', '));
+    if (!problems.length) resolved = r;
+  }
+
+  // ---- 3. Injecter le plan dans la config que la page LIT (avant affichage) -------------
+  function applyPlan(c) {
+    const r = resolved;
+    c.lineup = Object.assign({}, c.lineup, r.slots, { bench: r.bench });
+    const court = new Set(Object.values(r.slots));
+    const squad = new Set([...court, ...r.bench, r.secondLibero].filter(Boolean));
+    if (r.secondLibero) c.secondLibero = r.secondLibero;
+    if (r.liberoReplacements) c.liberoReplacements = r.liberoReplacements;
+    if (r.raw.rotationSystem) c.rotationSystem = r.raw.rotationSystem;
+    // « Démarrer un cran en arrière en réception » ; l'ordre de `lineup` fixe le premier serveur.
+    if (typeof r.raw.receiveRotationOffset === 'boolean') c.receiveRotationOffset = r.raw.receiveRotationOffset;
+    if (r.designatedSetters) c.designatedSetters = r.designatedSetters;
+    if (r.raw.substitutionBand) c.substitutionBand = r.raw.substitutionBand;
+    if (r.designatedSubs) {
+      c.designatedSubs = r.designatedSubs.map((d) => ({
+        pairs: [{ starterId: d.starter, benchId: d.bench }],
+        conditions: [{ type: 'FATIGUE', band: d.band }],
+        conditionLogic: 'ALL', pinchServer: false,
+        waitForServeTurn: d.wait, subBackWaitForServeTurn: d.waitBack,
+        // backBand null : « Faire revenir le titulaire quand » vide (le remplaçant reste).
+        subBackConditions: d.backBand ? [{ type: 'FATIGUE', band: d.backBand }] : [],
+      }));
+    }
+    if (r.raw.liberoSub) c.liberoSub = Object.assign({}, c.liberoSub, { conditions: [{ type: 'FATIGUE', band: r.raw.liberoSub.band }] });
+    // Placements, réception, contre (basePositions) : héritage des remplaçants désignés, puis
+    // les réglages du plan, rotation par rotation (les zones non citées gardent leur valeur).
+    const bp = Object.assign({}, c.basePositions || {});
+    const subsIn = new Set((c.designatedSubs || []).flatMap((d) => (d.pairs || []).map((x) => x.benchId)));
+    bp.inheritSlot = Object.fromEntries([...subsIn].map((id) => [id, !!r.raw.inheritSubs]));
+    if (r.raw.receive) {
+      bp.receive = Object.assign({}, bp.receive);
+      for (const [rot, m] of Object.entries(r.raw.receive)) bp.receive[rot] = Object.assign({}, bp.receive[rot], m);
+    }
+    if (r.receiveByPlayer) bp.receiveByPlayer = r.receiveByPlayer;
+    else if (bp.receiveByPlayer) {
+      bp.receiveByPlayer = Object.fromEntries(Object.entries(bp.receiveByPlayer).map(([rot, m]) =>
+        [rot, Object.fromEntries(Object.entries(m || {}).filter(([id]) => subsIn.has(id)))]));
+    }
+    if (r.raw.positions) {
+      const pos = r.raw.positions;
+      if (pos.coords) bp.coords = Object.assign({}, bp.coords, pos.coords);
+      if (pos.attackContact) bp.attackContact = pos.attackContact;
+      if (pos.liberoCoords) bp.liberoCoords = pos.liberoCoords;
+    }
+    if (r.raw.blocking) {
+      bp.blocking = Object.assign({}, bp.blocking);
+      for (const [ph, byRot] of Object.entries(r.raw.blocking)) {
+        bp.blocking[ph] = Object.assign({}, bp.blocking[ph]);
+        for (const [rot, m] of Object.entries(byRot)) bp.blocking[ph][rot] = Object.assign({}, bp.blocking[ph][rot], m);
+      }
+    }
+    c.basePositions = bp;
+    if (r.blockingPreferences) c.blockingPreferences = r.blockingPreferences;
+    // Priorités : celles du plan, sinon remise à zéro (celles de l'ancienne lineup n'ont plus de sens).
+    c.offensivePreferences = r.offensivePreferences || [];
+    // Entrées sans champ d'héritage : « Inherit behaviour » reste activé (réserve sans réglages).
+    if (r.injuryReplacements) c.injuryReplacements = r.injuryReplacements;
+    else if (Array.isArray(c.injuryReplacements)) c.injuryReplacements = c.injuryReplacements.filter((x) => court.has(x.starterId) && squad.has(x.replacementId) && (!x.benchBackfillId || squad.has(x.benchBackfillId)));
+    if (r.liberoInjury) c.liberoInjury = Object.assign({}, c.liberoInjury, r.liberoInjury);
+    const eso = Array.isArray(c.emergencySetterOrder) ? c.emergencySetterOrder.filter((id) => squad.has(id)) : [];
+    c.emergencySetterOrder = [...new Set([...(r.emergencySetterOrder || []), ...eso])];
+    c.liberoReplacementInherits = {};
+    return c;
+  }
+
+  let fixUntil = 0;
+  let injectUntil = 0;   // après la 1re injection, les autres réponses du chargement sont aussi traitées
+  const injected = [];   // où le plan a été mis (affiché dans le statut)
+  const INJECT_MS = 20 * 1000;
+  /**
+   * Configs à remplacer dans une réponse : toute config de formation (lineup "0"-"6" + réglages),
+   * où qu'elle soit (`config` d'event / de preset, `team.tactics`, liste de presets…), sauf :
+   * - un preset marqué inactif (`isActive: false`) ;
+   * - une config d'une autre équipe : moins de 3 joueurs en commun avec le plan ;
+   * - un autre contexte : rien de `/team/manage` sur les pages d'event, rien de /events hors des
+   *   pages d'event et WNL, rien de /wnl hors des pages WNL.
+   */
+  // La WNL charge sa propre équipe par /team/manage (2e appel, à côté de celui de la ligue : même
+  // route, c'est le cache ["wnl","manage"]) et passe aussi par /events : routes permises en WNL ;
+  // la ligue est écartée là par les joueurs (< 3 en commun avec le plan).
+  const CONTEXTS = [[/^\/(team|wnl)\//, /^\/team\/manage\b/], [/^\/(events|wnl)\//, /^\/events\//], [/^\/wnl\//, /^\/wnl\//]];
+  function injectTargets(data, path) {
+    if (!data || typeof data !== 'object' || !resolved) return [];
+    if (CONTEXTS.some(([pg, api]) => !pg.test(location.pathname) && api.test(path))) return [];
+    const plan = new Set([...Object.values(resolved.slots), ...resolved.bench, resolved.secondLibero].filter(Boolean));
+    const out = [];
+    (function walk(v, where, depth, parent) {
+      if (!v || typeof v !== 'object' || depth > 6 || out.length > 10) return;
+      if (Array.isArray(v)) { if (v.length <= 300) v.forEach((x, i) => walk(x, where + '[' + i + ']', depth + 1, v)); return; }
+      if (isCfg(v)) {
+        if (parent && parent.isActive === false) return;
+        const l = v.lineup;
+        const ids = [...['0', '1', '2', '3', '4', '5', '6'].map((k) => l[k]), ...(Array.isArray(l.bench) ? l.bench : []), v.secondLibero];
+        if (ids.filter((id) => plan.has(id)).length >= 3) out.push({ cfg: v, where: where || '(racine)' });
+        return;
+      }
+      for (const k of Object.keys(v)) {
+        if (/^(roster|players|boxScores|generalStats|stats|progress|playerProgress|academy)$/.test(k)) continue;
+        walk(v[k], where ? where + '.' + k : k, depth + 1, v);
+      }
+    })(data, '', 0, null);
+    return out;
+  }
+  function maybeInject(data, path) {
+    if (!resolved || !PAGE.test(location.pathname)) return null;
+    const first = isArmed();
+    if (!first && Date.now() > injectUntil) return null;
+    const targets = injectTargets(data, path);
+    if (!targets.length) return null;
+    targets.forEach((t) => { applyPlan(t.cfg); injected.push(path + ' → ' + t.where); });
+    fixUntil = Date.now() + FIX_MS;
+    if (first) {
+      save(STORE_ARMED, 0);
+      injectUntil = Date.now() + INJECT_MS;
+      const original = JSON.parse(oStringify(targets[targets.length - 1].cfg));
+      setStatus('✓ Plan chargé dans : ' + injected.join(' ; '));
+      unlockSave(original, Date.now() + 15000);
+    } else setStatus('✓ Plan chargé dans : ' + injected.join(' ; '));
+    return data;
+  }
+  /** Remet l'ancienne config dans la référence « enregistrée » de React → Enregistrer s'active. */
+  function unlockSave(original, until) {
+    let cands = [];
+    try { cands = findConfigStates().filter((c) => c.dispatch); } catch (e) { /* page pas prête */ }
+    if (!cands.length && Date.now() < until) { setTimeout(() => unlockSave(original, until), 500); return; }
+    const retouche = 'fais une petite retouche (ex. un interrupteur de réception) pour activer Enregistrer, puis ENREGISTRE : le script remet le plan dans l\'envoi.';
+    const where = ' [' + injected.join(' ; ') + ']';
+    if (cands.length !== 1) {
+      setStatus('✓ Plan chargé' + where + ' (' + cands.length + ' états trouvés, activation auto impossible). Vérifie les onglets, ' + retouche);
+      return;
+    }
+    const c = cands[0];
+    try {
+      c.dispatch(c.key ? Object.assign({}, c.state, { [c.key]: original }) : original);
+      setStatus('✓ Plan chargé' + where + ', Enregistrer devrait être actif (' + c.label + '). Vérifie les onglets puis ENREGISTRE. Si le bouton reste grisé, ' + retouche);
+    } catch (e) { setStatus('✓ Plan chargé' + where + '. ' + retouche); }
+  }
+  // Envoi de la sauvegarde ({tactics: config}) : on y remet le plan, ce qui annule la retouche.
+  JSON.stringify = function (v) {
+    // Corps d'enregistrement : {tactics: config} (event, équipe) ; sur les pages de ligue, aussi
+    // {config: …, name…} (preset : objet court, pour ne pas confondre avec une réponse mise en cache).
+    const team = /^\/team\//.test(location.pathname);
+    const key = fixUntil && v && typeof v === 'object' && !Array.isArray(v) && PAGE.test(location.pathname)
+      ? (isCfg(v.tactics) ? 'tactics' : team && isCfg(v.config) && Object.keys(v).length <= 6 ? 'config' : null) : null;
+    if (key) {
+      if (Date.now() > fixUntil) fixUntil = 0;
+      else {
+        try {
+          const body = JSON.parse(oStringify.apply(this, arguments));
+          applyPlan(body[key]);
+          fixUntil = 0;
+          setStatus('✓ Enregistrement envoyé avec le plan (retouche annulée). Recharge la page pour vérifier.');
+          return oStringify(body);
+        } catch (e) { setStatus('Erreur à l\'enregistrement : ' + e.message); }
+      }
+    }
+    return oStringify.apply(this, arguments);
+  };
+
+  function onResponse(url, data) {
+    if (typeof url !== 'string' || url.indexOf(API) !== 0 || FORBIDDEN.test(url.slice(API.length))) return null;
+    try { const before = names.size; indexPlayers(data, 0); if (names.size !== before) learned(); } catch (e) {}
+    try { return maybeInject(data, url.slice(API.length).split('?')[0]); } catch (e) { setStatus('Erreur : ' + e.message); return null; }
+  }
+  const RP = Response.prototype;
+  const oJson = RP.json;
+  const oText = RP.text;
+  RP.json = function () {
+    const url = this.url;
+    return oJson.call(this).then(function (d) { const m = onResponse(url, d); return m || d; });
+  };
+  RP.text = function () {
+    const url = this.url;
+    return oText.call(this).then(function (t) {
+      let d;
+      try { d = JSON.parse(t); } catch (e) { return t; }
+      const m = onResponse(url, d);
+      return m ? oStringify(m) : t;
+    });
+  };
+
+  // Diagnostic (v1.6) : la config a-t-elle été chargée AVANT le script (injection trop tardive,
+  // fréquent avec Tampermonkey sur Chrome) ? Lecture de l'historique réseau local du navigateur,
+  // aucune requête. Puis, armé depuis 10 s sans injection : on le dit au lieu de rester muet.
+  if (isArmed() && PAGE.test(location.pathname)) {
+    try {
+      const early = performance.getEntriesByType('resource').some((e) => e.name.indexOf(API) === 0 &&
+        /\/(lineup|team\/manage)(\/|\?|$)/.test(e.name.slice(API.length)));
+      if (early) setStatus('⚠ Script chargé APRÈS la config : rien n\'a pu être injecté. Tampermonkey → Paramètres (mode Avancé) → « Mode d\'injection » : Instantané, puis réessaie.');
+    } catch (e) {}
+    setTimeout(function () {
+      if (isArmed() && PAGE.test(location.pathname)) {
+        setStatus('⚠ Rien injecté après 10 s : config pas reconnue sur cette page, ou script chargé trop tard (Tampermonkey : mode d\'injection Instantané). Copie le diagnostic avec worldaces-lineup-diag et envoie-le.');
+      }
+    }, 10000);
+  }
+
+  // ---- 4. Interface ---------------------------------------------------------------------
+  let box, info, bPaste, bArm;
+  function mkBtn(label, color, onclick) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'padding:9px 12px;border:0;border-radius:8px;background:' + color + ';color:#fff;font:bold 13px sans-serif';
+    b.onclick = onclick;
+    return b;
+  }
+  /**
+   * Texte d'un fichier plan : .json/.txt tel quel, ou l'artifact GitHub (.zip) dont on extrait le
+   * premier .json (répertoire central du zip ; méthode 0 = stocké, 8 = deflate via
+   * DecompressionStream). Rien n'est envoyé nulle part.
+   */
+  function readPlanFile(f) {
+    return f.arrayBuffer().then(function (buf) {
+      const u8 = new Uint8Array(buf);
+      if (!(u8[0] === 0x50 && u8[1] === 0x4b && u8[2] === 0x03 && u8[3] === 0x04)) return new TextDecoder().decode(u8);
+      const dv = new DataView(buf);
+      let eocd = -1;
+      for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      if (eocd < 0) throw new Error('zip sans répertoire central');
+      let p = dv.getUint32(eocd + 16, true);
+      const n = dv.getUint16(eocd + 10, true);
+      for (let k = 0; k < n; k++) {
+        if (dv.getUint32(p, true) !== 0x02014b50) break;
+        const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+        const nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+        const local = dv.getUint32(p + 42, true);
+        const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nlen));
+        p += 46 + nlen + elen + clen;
+        if (!/\.json$/i.test(name)) continue;
+        const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+        const data = u8.subarray(start, start + csize);
+        if (method === 0) return new TextDecoder().decode(data);
+        if (method !== 8) throw new Error('compression zip non gérée (' + method + ')');
+        const ds = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        return new Response(ds).text();
+      }
+      throw new Error('aucun .json dans le zip');
+    });
+  }
+  /** Nettoie un plan collé : BOM, texte autour (bloc ```json, phrase), garde de { à }. */
+  // Le plan peut arriver en plusieurs morceaux (« [partie i/n] ») et coupé en lignes : on retire
+  // les repères, les blocs ``` et tous les retours à la ligne (le JSON du plan n'en contient pas).
+  function cleanPlan(t) {
+    t = String(t || '').replace(/^\uFEFF/, '')
+      .replace(/\[partie \d+\/\d+\]/gi, '').replace(/```(json)?/gi, '').replace(/[\r\n]+/g, '').trim();
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    return a >= 0 && b > a ? t.slice(a, b + 1) : t;
+  }
+  // Zone de saisie à nous : prompt() de Firefox coupe le texte à 5000 caractères.
+  function openEditor() {
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#000c;display:flex;flex-direction:column;gap:8px;padding:12px;font:13px sans-serif;color:#fff';
+    const label = document.createElement('div');
+    label.textContent = 'Colle le plan de lineup (JSON). En plusieurs morceaux : colle le 1er, puis « Coller à la suite » pour chaque morceau suivant.';
+    const ta = document.createElement('textarea');
+    ta.value = planText || '';
+    ta.spellcheck = false;
+    ta.setAttribute('autocomplete', 'off');
+    ta.style.cssText = 'flex:1;width:100%;box-sizing:border-box;font:12px monospace;background:#fff;color:#000;border-radius:6px;padding:6px';
+    ['keydown', 'keyup', 'keypress', 'input', 'paste'].forEach((ev) => ta.addEventListener(ev, (e) => e.stopPropagation()));
+    const err = document.createElement('div');
+    err.style.cssText = 'color:#ff9b9b;white-space:pre-wrap';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+    const close = () => ov.remove();
+    const bOk = mkBtn('Valider', '#2a9d55', function () {
+      const t = cleanPlan(ta.value);
+      if (t) {
+        try { JSON.parse(t); } catch (e) { err.textContent = 'JSON illisible (' + t.length + ' caractères) : ' + e.message; return; }
+      }
+      planText = t || null;
+      save(STORE_PLAN, planText);
+      save(STORE_ARMED, 0);
+      resolvePlan(); setStatus(planText ? 'Plan enregistré (' + planText.length + ' caractères).' : '');
+      close();
+    });
+    const bClear = mkBtn('Vider', '#555', function () { ta.value = ''; err.textContent = ''; ta.focus(); });
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = '.json,.zip,.txt,.md,application/json,application/zip,text/plain';
+    file.style.display = 'none';
+    file.onchange = function () {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      readPlanFile(f).then(function (t) { ta.value = cleanPlan(t); err.textContent = 'Fichier lu : ' + f.name + ' (' + ta.value.length + ' caractères).'; },
+        function (e) { err.textContent = 'Fichier illisible : ' + e.message; });
+    };
+    const bFile = mkBtn('Ouvrir un fichier', '#2d6cdf', function () { file.click(); });
+    // Ajoute le presse-papier à la fin (plan copié en plusieurs morceaux).
+    const bAppend = mkBtn('Coller à la suite', '#8e44ad', function () {
+      const done = (t) => { ta.value += '\n' + t; ta.scrollTop = ta.scrollHeight; err.textContent = 'Morceau ajouté (' + cleanPlan(ta.value).length + ' caractères en tout).'; };
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(done, function () { err.textContent = 'Lecture du presse-papier refusée : colle le morceau à la main à la fin du texte.'; });
+      } else err.textContent = 'Colle le morceau à la main à la fin du texte.';
+    });
+    const bCancel = mkBtn('Annuler', '#c0392b', close);
+    row.append(bOk, bAppend, bFile, bClear, bCancel);
+    ov.append(label, ta, err, row, file);
+    document.body.appendChild(ov);
+    ta.focus();
+  }
+  // ---- 5. États React qui contiennent la config de l'écran ---------------------------------
+  const isCfg = (s) => !!s && typeof s === 'object' && !Array.isArray(s) && !!s.lineup && typeof s.lineup === 'object' &&
+    '6' in s.lineup && ('designatedSubs' in s || 'basePositions' in s || 'offensivePreferences' in s);
+  function reactRootFiber() {
+    const el = document.getElementById('root');
+    if (!el) return null;
+    const k = Object.keys(el).find((x) => x.startsWith('__reactContainer'));
+    let f = k ? el[k] : null;
+    if (f && f.stateNode && f.stateNode.current) f = f.stateNode.current;
+    return f;
+  }
+  /** États React contenant une config de formation : [{label, dispatch, state, key}] (key = sous-champ). */
+  function findConfigStates() {
+    const out = [];
+    const root = reactRootFiber();
+    if (!root) return out;
+    const stack = [[root, 0]];
+    let n = 0;
+    while (stack.length && n < 100000) {
+      const [f, depth] = stack.pop(); n++;
+      if (!f) continue;
+      if (f.type && (typeof f.type === 'function' || typeof f.type === 'object')) {
+        const t = f.type;
+        const name = t.displayName || t.name || (t.render && (t.render.displayName || t.render.name)) || (t.type && (t.type.displayName || t.type.name)) || '?';
+        let h = f.memoizedState, i = 0;
+        while (h && typeof h === 'object' && 'next' in h && i < 300) {
+          const s = h.memoizedState;
+          const dispatch = h.queue && typeof h.queue.dispatch === 'function' ? h.queue.dispatch : null;
+          let key = null;
+          if (!isCfg(s) && s && typeof s === 'object' && !Array.isArray(s)) key = Object.keys(s).find((k) => { try { return isCfg(s[k]); } catch (e) { return false; } }) || null;
+          if (isCfg(s) || key) {
+            const kind = dispatch ? 'état' : (s && 'current' in s ? 'ref' : 'autre');
+            out.push({ label: name + '#' + i + (key ? '.' + key : '') + ' (' + kind + ')', dispatch, state: s, key, depth, hook: i });
+          }
+          h = h.next; i++;
+        }
+      }
+      if (f.sibling) stack.push([f.sibling, depth]);
+      if (f.child) stack.push([f.child, depth + 1]);
+    }
+    // Ordre d'essai : le plus profond (l'écran d'édition) puis le dernier hook (la copie de travail
+    // est souvent déclarée après la référence enregistrée).
+    return out.sort((a, b) => b.depth - a.depth || b.hook - a.hook);
+  }
+  function refresh() {
+    if (!box && document.body) {
+      box = document.createElement('div');
+      box.style.cssText = 'position:fixed;left:10px;bottom:80px;z-index:2147483647;display:flex;flex-direction:column;gap:6px;max-width:70vw;font:13px sans-serif';
+      info = document.createElement('div');
+      info.style.cssText = 'background:#111d;color:#fff;padding:6px 8px;border-radius:6px;white-space:pre-wrap';
+      bPaste = mkBtn('Coller un plan', '#555', openEditor);
+      bArm = mkBtn('', '#2a9d55', function () {
+        if (!resolved) return;
+        if (isArmed()) { save(STORE_ARMED, 0); setStatus('Annulé.'); return; }
+        save(STORE_ARMED, Date.now() + ARM_MS);
+        setStatus('Rechargement…');
+        setTimeout(function () { location.reload(); }, 300);
+      });
+      box.append(info, bPaste, bArm);
+      document.body.appendChild(box);
+    }
+    if (!box) return;
+    box.style.display = PAGE.test(location.pathname) ? 'flex' : 'none';
+    let txt = names.size + ' joueurs connus · ';
+    if (!planText) txt += 'aucun plan';
+    else if (resolved) {
+      txt += 'plan prêt : ' + ['0', '1', '2', '3', '4', '5', '6'].map((k) => k + ' ' + (names.get(resolved.slots[k]) || '?').split(' ').slice(-1)[0]).join(', ') +
+        ' · banc ' + resolved.bench.length + (resolved.injuryReplacements ? ' · blessures ' + resolved.injuryReplacements.length + (resolved.liberoInjury ? '+L' : '') : '') +
+        (resolved.offensivePreferences ? ' · priorités R1-R' + resolved.offensivePreferences.length : '') +
+        (resolved.raw.receive ? ' · réception' : '') + (resolved.blockingPreferences ? ' · contre' : '');
+    } else txt += 'plan incomplet : ' + problems.slice(0, 4).join(' ; ');
+    if (status) txt += '\n' + status;
+    info.textContent = txt;
+    bArm.style.display = resolved ? 'block' : 'none';
+    bArm.textContent = isArmed() ? 'Annuler' : 'Charger le plan dans l\'écran';
+    bArm.style.background = isArmed() ? '#c0392b' : '#2a9d55';
+  }
+
+  // Plan calculé dans la page par la partie « calcul » du userscript tout-en-un
+  // (worldaces-lineup-auto, v1.11) : même traitement qu'un plan collé.
+  window.addEventListener('wa-apply-plan', function (ev) {
+    const t = ev && typeof ev.detail === 'string' ? cleanPlan(ev.detail) : '';
+    if (!t) return;
+    try { JSON.parse(t); } catch (e) { setStatus('Plan calculé illisible : ' + e.message); return; }
+    planText = t;
+    save(STORE_PLAN, planText);
+    save(STORE_ARMED, 0);
+    resolvePlan();
+    setStatus(resolved ? 'Plan calculé reçu (' + planText.length + ' caractères) : « Charger le plan dans l\'écran » pour le mettre dans la page.' : 'Plan calculé reçu, mais incomplet (voir ci-dessus).');
+  });
+
+  resolvePlan();
+  let last = '';
+  setInterval(function () { if (location.pathname !== last) { last = location.pathname; refresh(); } }, 500);
+  document.addEventListener('DOMContentLoaded', refresh);
+})();
