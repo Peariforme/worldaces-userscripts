@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.0.0.202612211259
+// @version      1.0.0.202612211336
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -18,6 +18,7 @@
 // et worldaces-lineup-apply 1.11.0 (à désactiver s'il est aussi installé seul).
 
 // ---- Partie « calcul » (src/lineup-plan/page.ts + moteur public) ----
+function waLineupBundle() {
 (() => {
   var __create = Object.create;
   var __defProp = Object.defineProperty;
@@ -3826,9 +3827,9 @@
     out.event = overlay.event;
     return out;
   }
-  function detectOverlay(traits, overlays) {
+  function detectOverlay(traits, overlays2) {
     const seen = new Set([...traits].map((t) => t.trim().toLowerCase()));
-    return overlays.find((o) => [...o.detectTraits, ...Object.keys(o.aliases ?? {})].some((t) => seen.has(t.toLowerCase()))) ?? null;
+    return overlays2.find((o) => [...o.detectTraits, ...Object.keys(o.aliases ?? {})].some((t) => seen.has(t.toLowerCase()))) ?? null;
   }
   function canonicalTrait(trait, overlay) {
     const t = trait.trim().toLowerCase();
@@ -4095,7 +4096,35 @@
     })(data, 0, false);
     return out;
   }
-  function start(e, params, overlays = [], positions) {
+  function runPlanJob(e, job, params, overlays2, positions) {
+    try {
+      const players = e.parseCSVText(job.csv);
+      const overlay = detectOverlay(players.flatMap((p) => p.traits ?? []).concat(job.traits), overlays2);
+      const { res, notes } = computePlan(e, players, withPageTimeLimit(params), overlay, {}, positions);
+      return {
+        planText: JSON.stringify(res.plan),
+        markdown: planMarkdown(res, "Plan de lineup \u2014 " + job.label),
+        notes,
+        lineup: res.plan.lineup,
+        ...overlay ? { event: overlay.event } : {}
+      };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  function workerMain(e, params, overlays2 = [], positions) {
+    const g = globalThis;
+    g.onmessage = (ev) => g.postMessage(runPlanJob(e, ev.data, params, overlays2, positions));
+  }
+  var PAGE_SYNERGY_LIMIT_SEC = 15;
+  function withPageTimeLimit(params) {
+    var _a;
+    const p = structuredClone(params ?? {});
+    const lineup = (_a = p.settings ?? (p.settings = {})).lineup ?? (_a.lineup = {});
+    lineup.synergyTimeLimitSec = Math.min(Number(lineup.synergyTimeLimitSec) || PAGE_SYNERGY_LIMIT_SEC, PAGE_SYNERGY_LIMIT_SEC);
+    return p;
+  }
+  function start(e, params, overlays2 = [], positions, makeWorker) {
     const squads = /* @__PURE__ */ new Map();
     let status = "";
     let report = "";
@@ -4130,31 +4159,65 @@
       });
     };
     function compute(s) {
-      status = "Calcul du plan pour " + s.label + "\u2026";
+      const t0 = Date.now();
+      status = "Calcul du plan pour " + s.label + "\u2026 (la page reste utilisable)";
       refresh();
-      setTimeout(() => {
-        try {
-          const traits = [...s.roster, ...s.academy].flatMap((p) => p.traits ?? []);
-          const known = [...e.ALL_TRAITS, ...overlays.flatMap((o) => o.detectTraits ?? [])];
-          const r = rosterToCsv(s.roster, s.academy, { knownTraits: known });
-          csv = r.csv;
-          const players = e.parseCSVText(r.csv);
-          const overlay = detectOverlay(players.flatMap((p) => p.traits ?? []).concat(traits), overlays);
-          const { res, notes } = computePlan(e, players, params, overlay, {}, positions);
-          const planText = JSON.stringify(res.plan);
+      let r;
+      let job;
+      try {
+        const known = [...e.ALL_TRAITS, ...overlays2.flatMap((o) => o.detectTraits ?? [])];
+        r = rosterToCsv(s.roster, s.academy, { knownTraits: known });
+        job = { csv: r.csv, traits: [...s.roster, ...s.academy].flatMap((p) => p.traits ?? []), label: s.label };
+      } catch (err) {
+        status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
+        refresh();
+        return;
+      }
+      csv = r.csv;
+      const finish = (out, where) => {
+        if ("error" in out) {
+          status = "\u2717 Calcul impossible : " + out.error;
+        } else {
           const lines = [
             `${r.count} joueurs lus (${s.label})` + (r.injured.length ? ` ; bless\xE9s \xE9cart\xE9s : ${r.injured.map((x) => `${x.name} (jusqu'\xE0 ${new Date(x.until).toLocaleString()})`).join(", ")}` : ""),
-            ...notes
+            ...out.notes,
+            `calcul en ${((Date.now() - t0) / 1e3).toFixed(1)} s ${where} (recherche de la chimie limit\xE9e \xE0 ${PAGE_SYNERGY_LIMIT_SEC} s).`
           ];
-          report = lines.join("\n") + "\n\n" + planMarkdown(res, "Plan de lineup \u2014 " + s.label);
-          const l = res.plan.lineup;
-          status = "\u2713 Plan calcul\xE9 : " + ["1", "2", "3", "4", "5", "6", "0"].map((k) => (l[k] ?? "?").split(" ").slice(-1)[0]).join(", ") + (overlay ? " \xB7 event " + overlay.event : "") + (r.injured.length ? " \xB7 " + r.injured.length + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB.";
-          window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: planText }));
-        } catch (err) {
-          status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
+          report = lines.join("\n") + "\n\n" + out.markdown;
+          status = "\u2713 Plan calcul\xE9 : " + ["1", "2", "3", "4", "5", "6", "0"].map((k) => (out.lineup[k] ?? "?").split(" ").slice(-1)[0]).join(", ") + (out.event ? " \xB7 event " + out.event : "") + (r.injured.length ? " \xB7 " + r.injured.length + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB.";
+          window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: out.planText }));
         }
         refresh();
-      }, 30);
+      };
+      const inPage = (why) => {
+        status = "Calcul du plan pour " + s.label + "\u2026 (dans la page : " + why + ")";
+        refresh();
+        setTimeout(() => finish(runPlanJob(e, job, params, overlays2, positions), "dans la page"), 30);
+      };
+      let w = null;
+      try {
+        w = makeWorker ? makeWorker() : null;
+      } catch {
+        w = null;
+      }
+      if (!w) {
+        inPage("worker indisponible");
+        return;
+      }
+      let done = false;
+      w.onmessage = (ev) => {
+        done = true;
+        w.terminate();
+        finish(ev.data, "en arri\xE8re-plan");
+      };
+      w.onerror = (ev) => {
+        ev.preventDefault?.();
+        if (done) return;
+        done = true;
+        w.terminate();
+        inPage("worker refus\xE9");
+      };
+      w.postMessage(job);
     }
     function copy(t, b) {
       const done = () => {
@@ -4239,7 +4302,7 @@
     document.addEventListener("DOMContentLoaded", refresh);
   }
 
-  start({
+  var engine = {
     parseCSVText,
     parseParams,
     ALL_TRAITS,
@@ -4248,8 +4311,15 @@
     LineupBuilder,
     evaluateLineup,
     lineupChemValue
-  }, params_default, [params_epic_ball_default], positions_5_1_default);
+  };
+  var overlays = [params_epic_ball_default];
+  if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
+  else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
+    new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
+  )));
 })();
+}
+waLineupBundle();
 
 // ---- Partie « application » : worldaces-lineup-apply 1.11.0 ----
 
