@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – choix du draft
 // @namespace    peariforme.worldaces
-// @version      1.2.0.202612191532
+// @version      1.2.0.202612211653
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @description  Pendant le draft d'un event, affiche le joueur à prendre (score du moteur + chimie attendue, nos params ; surcouche Epic Ball détectée par les traits). Calcul dans la page : aucune requête vers le site, aucun en-tête lu.
@@ -973,7 +973,7 @@
   };
 
   var params_epic_ball_default = {
-    _comment: "Surcouche de params.json pour l'event Epic Ball (12/2026), fusionn\xE9e par src/event-params.ts quand un joueur porte un trait de detectTraits ou de aliases (noms fran\xE7ais du jeu, 10/12/2026 ; Poison, Silence et Martyr sont identiques) (draft, plan de lineup). traitBonuses en points EFFECTIFS (traitWeight 1 ; les traits normaux de params.json gardent leur valeur effective). Valeurs NON MESUR\xC9ES (d\xE9duites des descriptions du jeu, cf. CLAUDE.md, section Epic Ball). offensiveTraits : un ballon ne porte qu'un effet (si plusieurs se d\xE9clenchent, un seul est tir\xE9 au sort) => sur un m\xEAme joueur, le meilleur compte en entier, les suivants \xD7 offensiveStackFactor. uniqueTraits : un seul compte parmi les 7 titulaires (Empower : plusieurs porteurs n'ajoutent pas d'effet). plan : r\xE9glages du plan de lineup (src/lineup-plan) pour cet event.",
+    _comment: "Surcouche de params.json pour l'event Epic Ball (12/2026), fusionn\xE9e par src/event-params.ts quand un joueur porte un trait de detectTraits ou de aliases (noms fran\xE7ais du jeu, 10/12/2026 ; Poison, Silence et Martyr sont identiques) (draft, plan de lineup). traitBonuses en points EFFECTIFS (traitWeight 1 ; les traits normaux de params.json gardent leur valeur effective). Valeurs NON MESUR\xC9ES (d\xE9duites des descriptions du jeu, cf. CLAUDE.md, section Epic Ball), sauf l'ordre des sorts offensifs revu le 21/12/2026 sur la finale FVC-SSI (Poison, Thunder > Blind, Drain > Hex, Doom > Silence, Ice > Burn, Blast). offensiveTraits : un ballon ne porte qu'un effet (si plusieurs se d\xE9clenchent, un seul est tir\xE9 au sort) => sur un m\xEAme joueur, le meilleur compte en entier, les suivants \xD7 offensiveStackFactor. uniqueTraits : un seul compte parmi les 7 titulaires (Empower : plusieurs porteurs n'ajoutent pas d'effet). plan : r\xE9glages du plan de lineup (src/lineup-plan) pour cet event.",
     event: "Epic Ball",
     detectTraits: ["Cleanse", "Heal", "Revenge", "Empower", "Spread", "Burn", "Poison", "Blind", "Silence", "Ice", "Thunder", "Doom", "Hex", "Blast", "Drain", "Reflect", "Martyr"],
     aliases: {
@@ -1010,15 +1010,15 @@
           Heal: 3,
           Cleanse: 3,
           Reflect: 2,
-          Hex: 3,
-          Doom: 3,
+          Poison: 3,
+          Thunder: 3,
           Blind: 3,
-          Thunder: 2,
-          Poison: 2,
           Drain: 2,
+          Hex: 2,
+          Doom: 2,
           Silence: 2,
           Ice: 2,
-          Burn: 2,
+          Burn: 1,
           Blast: 1
         }
       },
@@ -1031,16 +1031,16 @@
           Empower: 4,
           Reflect: 3,
           Spread: 1,
-          Hex: 8,
-          Doom: 8,
-          Blind: 8,
-          Thunder: 7,
-          Poison: 6,
-          Drain: 6,
-          Silence: 6,
+          Poison: 8,
+          Thunder: 8,
+          Blind: 7,
+          Drain: 7,
+          Hex: 6,
+          Doom: 6,
+          Silence: 5,
           Ice: 5,
-          Burn: 5,
-          Blast: 5
+          Burn: 4,
+          Blast: 4
         }
       },
       middleBlocker: {
@@ -1052,16 +1052,16 @@
           Cleanse: 2,
           Empower: 1,
           Spread: 1,
-          Hex: 6,
-          Doom: 6,
-          Blind: 6,
-          Thunder: 5,
-          Poison: 5,
-          Drain: 4,
+          Poison: 6,
+          Thunder: 6,
+          Blind: 5,
+          Drain: 5,
+          Hex: 4,
+          Doom: 4,
           Silence: 4,
           Ice: 4,
-          Burn: 4,
-          Blast: 5
+          Burn: 3,
+          Blast: 3
         }
       },
       oppositeHitter: {
@@ -1073,16 +1073,16 @@
           Cleanse: 3,
           Empower: 1,
           Spread: 1,
-          Hex: 9,
-          Doom: 9,
-          Blind: 9,
-          Thunder: 8,
-          Poison: 7,
-          Drain: 6,
+          Poison: 9,
+          Thunder: 9,
+          Blind: 8,
+          Drain: 8,
+          Hex: 7,
+          Doom: 7,
           Silence: 6,
           Ice: 6,
-          Burn: 6,
-          Blast: 8
+          Burn: 5,
+          Blast: 5
         }
       },
       libero: {
@@ -1112,7 +1112,7 @@
       liberoBand: "TIRED",
       liberoKeepTraits: ["Heal"],
       liberoKeepBand: "EXHAUSTED",
-      attackTraitBonus: { Hex: 6, Doom: 6, Blind: 6, Thunder: 4, Poison: 4, Drain: 4, Silence: 4, Ice: 3, Burn: 3, Blast: 3 },
+      attackTraitBonus: { Poison: 6, Thunder: 6, Blind: 5, Drain: 5, Hex: 4, Doom: 4, Silence: 4, Ice: 3, Burn: 3, Blast: 3 },
       mbMidTraitMin: 8,
       subBack: false,
       compositionTraitBonuses: { setter: { Martyr: 0 }, middleBlocker: { Martyr: 0 }, oppositeHitter: { Martyr: 0 } }
