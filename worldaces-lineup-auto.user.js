@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.0.0.202612192246
+// @version      1.0.0.202612211259
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -3185,7 +3185,9 @@
     defaultBand: "NEVER",
     warnSwapBelow: -5,
     opLevel: "HIGH",
+    opBackRowScale: true,
     mbLevel: "LOW",
+    mbScaleMax: "MID",
     ohHigh: 96,
     ohMid: 84,
     backRowPenalty: 8,
@@ -3466,10 +3468,15 @@
   function attackTraitSum(p, opt) {
     return p.traits.reduce((a, t) => a + (opt.attackTraitBonus[t] ?? 0), 0);
   }
-  function attackLevel(fn, value, opt, traitSum = 0) {
-    if (fn === "OP") return opt.opLevel;
-    if (fn === "MB") return opt.mbMidTraitMin !== void 0 && traitSum >= opt.mbMidTraitMin && opt.mbLevel === "LOW" ? "MID" : opt.mbLevel;
-    return value >= opt.ohHigh ? "HIGH" : value >= opt.ohMid ? "MID" : "LOW";
+  function attackLevel(fn, value, opt, traitSum = 0, front = true) {
+    const scale = value >= opt.ohHigh ? "HIGH" : value >= opt.ohMid ? "MID" : "LOW";
+    if (fn === "OP") return !front && opt.opBackRowScale ? scale : opt.opLevel;
+    if (fn === "MB") {
+      if (opt.mbMidTraitMin !== void 0 && traitSum >= opt.mbMidTraitMin && opt.mbLevel === "LOW") return "MID";
+      if (opt.mbScaleMax) return scale === "HIGH" && opt.mbScaleMax !== "HIGH" ? opt.mbScaleMax : scale === "LOW" ? opt.mbLevel : scale;
+      return opt.mbLevel;
+    }
+    return scale;
   }
   function serveNote(p, bonus = DEFAULT_OPTIONS.serveTraitBonus) {
     return p.serve + bonus * p.traits.filter((t) => SERVE_TRAITS.includes(t)).length;
@@ -3626,8 +3633,8 @@
         if (fn === "S" || !front && fn === "MB") continue;
         (approach[rk] ?? (approach[rk] = {}))[zk] = isQuick(p) ? opt.approachFast : opt.approachHigh;
         const value = attackValue(p, front, opt);
-        rows.push({ name: p.name, zone, value: Math.round(value * 10) / 10, level: attackLevel(fn, value, opt, attackTraitSum(p, opt)), tempo: isQuick(p) ? "quick" : "high" });
-        if (sub) subLevels[sub.name] = attackLevel(fn, attackValue(sub, front, opt), opt, attackTraitSum(sub, opt));
+        rows.push({ name: p.name, zone, value: Math.round(value * 10) / 10, level: attackLevel(fn, value, opt, attackTraitSum(p, opt), front), tempo: isQuick(p) ? "quick" : "high" });
+        if (sub) subLevels[sub.name] = attackLevel(fn, attackValue(sub, front, opt), opt, attackTraitSum(sub, opt), front);
       }
       rows.sort((a, b) => b.value - a.value);
       if (opt.setterWeight != null) {
@@ -3836,6 +3843,16 @@
     "Opposite Hitter": "OPPOSITE_HITTER",
     "Libero": "LIBERO"
   };
+  var SUB_PAIRS = [["Front Outside Hitter", "Back Outside Hitter"], ["Front Middle Blocker", "Back Middle Blocker"]];
+  var VIGOROUS_STAMINA = 10;
+  function endurance(p) {
+    return (Number(p.STAMINA) || 0) + ((p.traits ?? []).some((t) => /^vigorous$/i.test(t)) ? VIGOROUS_STAMINA : 0);
+  }
+  function shouldSwapSubs(a, b) {
+    if (a.endurance === b.endurance) return false;
+    const [weak, strong] = a.endurance < b.endurance ? [a, b] : [b, a];
+    return (strong.subScore ?? -Infinity) > (weak.subScore ?? -Infinity);
+  }
   function toPlanPlayer(sp) {
     const p = sp.player;
     return {
@@ -3876,6 +3893,19 @@
     const { lineup } = lb.buildFiveOneLineup();
     const subSlots = e.LineupBuilder.getFiveOneSubSlots();
     const subs = lb.getSubstitutes(lineup, subSlots);
+    for (const [a, b] of SUB_PAIRS) {
+      const ia = subSlots.findIndex((sl) => sl.replacesSlot === a);
+      const ib = subSlots.findIndex((sl) => sl.replacesSlot === b);
+      const sa = lineup[a], sb = lineup[b];
+      if (ia < 0 || ib < 0 || !sa || !sb) continue;
+      if (shouldSwapSubs(
+        { endurance: endurance(sa.player), subScore: subs[ia].sub?.score ?? null },
+        { endurance: endurance(sb.player), subScore: subs[ib].sub?.score ?? null }
+      )) {
+        [subs[ia], subs[ib]] = [{ ...subs[ia], sub: subs[ib].sub }, { ...subs[ib], sub: subs[ia].sub }];
+        notes.push(`rempla\xE7ants \xE9chang\xE9s entre ${sa.player.fullName} et ${sb.player.fullName} : le meilleur va \xE0 celui qui fatigue le plus vite.`);
+      }
+    }
     const ev = e.evaluateLineup(lineup);
     const base = e.lineupChemValue(lineup);
     const input = { starters: {}, subs: {}, reserves: {}, connected: {}, others: [] };
