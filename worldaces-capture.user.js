@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – capture locale des matchs
 // @namespace    peariforme.worldaces
-// @version      0.5.1.202612021721
+// @version      0.6.0.202612222135
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-capture.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-capture.user.js
 // @description  Copie vers le serveur local (127.0.0.1) les réponses que la page charge déjà. Tournée : ouvre lentement, un par un, les play-by-play pas encore capturés (comme un clic ; le script ne fait lui-même aucune requête au site). Aucun en-tête lu.
@@ -28,6 +28,8 @@
   // Ce qu'on capture. Tout le reste est ignoré.
   const RULES = [
     { kind: 'match', method: /^GET$/, path: /^\/match\/[A-Za-z0-9-]+\/detail$/ },
+    // Depuis le 22/12/2026, le match arrive en deux réponses, réunies par emitPart().
+    { kind: 'match-part', method: /^GET$/, path: /^\/match\/[0-9a-f-]{36}(\/rallies)?$/i },
     { kind: 'team', method: /^GET$/, path: /^\/team\/manage$/ },
     { kind: 'tactic-read', method: /^GET$/, path: /tactic|preset/i },
     { kind: 'tactic-write', method: /^(POST|PUT|PATCH)$/, path: /^\/team\// },
@@ -47,7 +49,7 @@
     if (!u || u.hostname !== API_HOST) return null;
     if (LOG_API_CALLS) console.debug(TAG, method, u.pathname);
     if (FORBIDDEN.test(u.pathname)) return null;
-    const det = /^\/match\/([A-Za-z0-9-]+)\/detail$/.exec(u.pathname);
+    const det = /^\/match\/([A-Za-z0-9-]+)\/(?:detail|rallies)$/.exec(u.pathname);
     if (det) detailRequested.add(det[1]);
     for (const r of RULES) if (r.method.test(method) && r.path.test(u.pathname)) return r.kind;
     return null;
@@ -91,7 +93,67 @@
     } finally { flushing = false; }
   }
 
+  // <decode-rallies> (même bloc dans worldaces-match-copy et worldaces-capture, comparé par test/match-parts.test.ts)
+  // Depuis le 22/12/2026, le jeu envoie le match en deux réponses : `/match/{id}` (résumé, `rallies`
+  // vides) et `/match/{id}/rallies` (format compact v1). On recompose l'ancien `/match/{id}/detail` :
+  //  - "~n" = players[n] ; s = équipe au service, t = équipe de chaque événement (index dans teams) ;
+  //  - h / a = [joueur, position, …] domicile / extérieur, absent si inchangé depuis l'échange précédent
+  //    du set ; he / ae = énergies, dans l'ordre du dernier h / a ; x = champs en plus (vide jusqu'ici).
+  // Rend null si les deux réponses ne vont pas ensemble ou si le format n'est pas celui-là.
+  function mergeMatchParts(summary, compact) {
+    if (!summary || !compact || compact.v !== 1 || summary.id !== compact.id) return null;
+    if (!Array.isArray(summary.sets) || !Array.isArray(compact.sets) || !Array.isArray(compact.players) || !Array.isArray(compact.teams)) return null;
+    const at = (list, i) => { if (list[i] === undefined) throw new Error('index inconnu : ' + i); return list[i]; };
+    const expand = (v) => {
+      if (typeof v === 'string') return /^~\d+$/.test(v) ? at(compact.players, +v.slice(1)) : v;
+      if (Array.isArray(v)) return v.map(expand);
+      if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = expand(v[k]); return o; }
+      return v;
+    };
+    const side = (state, pairs, energy) => {
+      if (pairs) { state.pos = []; for (let i = 0; i < pairs.length; i += 2) state.pos.push([at(compact.players, pairs[i]), pairs[i + 1]]); }
+      if (energy) state.energy = energy;
+      if (!state.pos || !state.energy || state.pos.length !== state.energy.length) throw new Error('positions incomplètes');
+      return state.pos.map((p, i) => ({ playerId: p[0], position: p[1], energy: state.energy[i] }));
+    };
+    try {
+      const byId = new Map(compact.sets.map((s) => [s.id, s]));
+      const sets = summary.sets.map((set) => {
+        const c = byId.get(set.id);
+        if (!c) { if (set.forfeited) return set; throw new Error('set absent'); }
+        const home = {}, away = {};
+        return Object.assign({}, set, { rallies: c.rallies.map((r) => {
+          if (r.t.length !== r.e.length) throw new Error('équipes des événements');
+          return Object.assign({
+            id: r.id, order: r.order, servingTeamId: at(compact.teams, r.s),
+            events: r.e.map((e, i) => Object.assign(expand(e), { teamId: at(compact.teams, +r.t[i]) })),
+            homePlayerPosition: side(home, r.h, r.he), awayPlayerPosition: side(away, r.a, r.ae),
+          }, expand(r.x || {}));
+        }) });
+      });
+      return Object.assign({}, summary, { sets, replaySpots: compact.replaySpots, replayAvailable: compact.replayAvailable });
+    } catch (e) { return null; }
+  }
+  // </decode-rallies>
+  const parts = new Map(); // id → { summary, compact }, jusqu'à ce que les deux soient là
+  function emitPart(url, status, bodyText) {
+    const u = parse(url);
+    const m = /^\/match\/([^/]+)(\/rallies)?$/.exec(u.pathname);
+    if (status >= 400) { if (m[2] || status === 429 || status >= 500) tourSignal(m[1], { error: status }); return; }
+    const p = parts.get(m[1]) || {};
+    parts.delete(m[1]); parts.set(m[1], p);
+    p[m[2] ? 'compact' : 'summary'] = toJson(bodyText);
+    if (parts.size > 10) parts.delete(parts.keys().next().value);
+    if (!p.summary || !p.compact) return;
+    const body = mergeMatchParts(p.summary, p.compact);
+    if (!body) { badge('format des échanges inconnu : match non capturé', true); return; }
+    parts.delete(m[1]);
+    // Même adresse et même forme qu'avant : le serveur local et les analyses ne changent pas.
+    emit('match', u.origin + '/match/' + m[1] + '/detail', 'GET', status, body);
+  }
+
   async function emit(kind, url, method, status, bodyText, requestBody) {
+    if (kind === 'match-part') { emitPart(url, status, bodyText); return; }
     const u = parse(url);
     const tourId = kind === 'match' && /\/match\/([A-Za-z0-9-]+)\/detail$/.exec(u.pathname);
     if (tourId && status >= 400) { tourSignal(tourId[1], { error: status }); return; }
@@ -201,7 +263,7 @@
     limitFloor: 1.5,
   };
   const LIMIT_TEXT = /too many matches|opened a lot of matches|opened too many/i;
-  const VERSION = '0.5.1';
+  const VERSION = '0.6.0';
   let localDown = false;              // dernier enregistrement local en échec
   const detailRequested = new Set(); // ids dont la page a demandé le détail (cf. match())
   const waiters = new Map();

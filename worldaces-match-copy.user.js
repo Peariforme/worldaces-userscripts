@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – exporter un match
 // @namespace    peariforme.worldaces
-// @version      1.3.0.202612222127
+// @version      1.4.0.202612222135
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-match-copy.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-match-copy.user.js
 // @description  Enregistre dans un fichier .json (ou copie) le détail du match que la page a déjà chargé (effectifs, stats, traits, signes, tactiques jouées, échanges), ou les données d'une Epic Battle d'event (/battle/…). Aucune requête vers le site, aucun en-tête lu.
@@ -24,6 +24,8 @@
 // vus (chemin, mode de lecture, type, clés), sans paramètres d'adresse ni clés sensibles.
 // v1.3 : `/match/{id}` rend un résumé de même forme, mais avec des `rallies` vides (constaté le
 // 22/12/2026) : il ne compte plus comme le match, il faut au moins un échange. Le bouton le signale.
+// v1.4 : les échanges arrivent à part, dans `/match/{id}/rallies` (format compact), chargés par le
+// play-by-play : le script les réunit au résumé et exporte la même forme qu'avant.
 (function () {
   'use strict';
   const DETAIL = /^https:\/\/api\.worldaces\.site\/match\/([A-Za-z0-9-]+)\/detail(\?|$)/;
@@ -51,6 +53,58 @@
     return v;
   }
 
+  // <decode-rallies> (même bloc dans worldaces-match-copy et worldaces-capture, comparé par test/match-parts.test.ts)
+  // Depuis le 22/12/2026, le jeu envoie le match en deux réponses : `/match/{id}` (résumé, `rallies`
+  // vides) et `/match/{id}/rallies` (format compact v1). On recompose l'ancien `/match/{id}/detail` :
+  //  - "~n" = players[n] ; s = équipe au service, t = équipe de chaque événement (index dans teams) ;
+  //  - h / a = [joueur, position, …] domicile / extérieur, absent si inchangé depuis l'échange précédent
+  //    du set ; he / ae = énergies, dans l'ordre du dernier h / a ; x = champs en plus (vide jusqu'ici).
+  // Rend null si les deux réponses ne vont pas ensemble ou si le format n'est pas celui-là.
+  function mergeMatchParts(summary, compact) {
+    if (!summary || !compact || compact.v !== 1 || summary.id !== compact.id) return null;
+    if (!Array.isArray(summary.sets) || !Array.isArray(compact.sets) || !Array.isArray(compact.players) || !Array.isArray(compact.teams)) return null;
+    const at = (list, i) => { if (list[i] === undefined) throw new Error('index inconnu : ' + i); return list[i]; };
+    const expand = (v) => {
+      if (typeof v === 'string') return /^~\d+$/.test(v) ? at(compact.players, +v.slice(1)) : v;
+      if (Array.isArray(v)) return v.map(expand);
+      if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = expand(v[k]); return o; }
+      return v;
+    };
+    const side = (state, pairs, energy) => {
+      if (pairs) { state.pos = []; for (let i = 0; i < pairs.length; i += 2) state.pos.push([at(compact.players, pairs[i]), pairs[i + 1]]); }
+      if (energy) state.energy = energy;
+      if (!state.pos || !state.energy || state.pos.length !== state.energy.length) throw new Error('positions incomplètes');
+      return state.pos.map((p, i) => ({ playerId: p[0], position: p[1], energy: state.energy[i] }));
+    };
+    try {
+      const byId = new Map(compact.sets.map((s) => [s.id, s]));
+      const sets = summary.sets.map((set) => {
+        const c = byId.get(set.id);
+        if (!c) { if (set.forfeited) return set; throw new Error('set absent'); }
+        const home = {}, away = {};
+        return Object.assign({}, set, { rallies: c.rallies.map((r) => {
+          if (r.t.length !== r.e.length) throw new Error('équipes des événements');
+          return Object.assign({
+            id: r.id, order: r.order, servingTeamId: at(compact.teams, r.s),
+            events: r.e.map((e, i) => Object.assign(expand(e), { teamId: at(compact.teams, +r.t[i]) })),
+            homePlayerPosition: side(home, r.h, r.he), awayPlayerPosition: side(away, r.a, r.ae),
+          }, expand(r.x || {}));
+        }) });
+      });
+      return Object.assign({}, summary, { sets, replaySpots: compact.replaySpots, replayAvailable: compact.replayAvailable });
+    } catch (e) { return null; }
+  }
+  // </decode-rallies>
+  const PART = /^\/match\/([0-9a-f-]{36})(\/rallies)?$/i;
+  const parts = {}; // id → { summary, compact }
+  /** Range une des deux réponses du match ; rend le match complet quand les deux sont là. */
+  function addPart(path, body) {
+    const m = PART.exec(path);
+    if (!m) return null;
+    const p = parts[m[1]] = parts[m[1]] || {};
+    p[m[2] ? 'compact' : 'summary'] = body;
+    return mergeMatchParts(p.summary, p.compact);
+  }
   const isMatch = (v) => !!v && typeof v === 'object' && !!v.homeTeam && !!v.awayTeam &&
     Array.isArray(v.sets) && v.sets.some((x) => x && Array.isArray(x.rallies) && x.rallies.length > 0);
   /** Le détail du match dans une réponse : à la racine ou sous une ou deux clés (« data », « match »…). */
@@ -82,9 +136,10 @@
         if (a && ((id && a[1].indexOf(id) >= 0) || /battle/i.test(a[1]))) battle[a[1]] = { url, body: redact(body) };
         return;
       }
-      const m = findMatch(body, 0);
+      const merged = addPart(path, body);
+      const m = merged || findMatch(body, 0);
       const inPath = DETAIL.exec(url);
-      if (m) match = { id: String(m.id || (inPath ? inPath[1] : id)), body: redact(m), path };
+      if (m) match = { id: String(m.id || (inPath ? inPath[1] : id)), body: redact(m), path: merged ? '/match/' + merged.id + ' + /rallies' : path };
       else if (PAGE.test(location.pathname) && ((id && path.indexOf(id) >= 0) || /match|replay|rall/i.test(path))) related[url] = { url, page: location.pathname, body: redact(body) };
     } catch (e) { call.error = String(e && e.message).slice(0, 80); } finally { refresh(); }
   }
@@ -142,7 +197,7 @@
   }
   function diagnostic() {
     return JSON.stringify({
-      kind: 'match-diagnostic', version: '1.3.0', pageUrl: location.origin + location.pathname,
+      kind: 'match-diagnostic', version: '1.4.0', pageUrl: location.origin + location.pathname,
       capturedAt: new Date().toISOString(), scriptStart: scriptStart + 'ms',
       lastMatch: match && { id: match.id, path: match.path },
       calls, network: network(), channels,
