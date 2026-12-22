@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.0.0.202612211653
+// @version      1.0.0.202612212208
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -3200,8 +3200,8 @@ function waLineupBundle() {
     serveTraitBonus: 3,
     approachFast: 2.2,
     approachHigh: 3.2,
-    serveDepth: 10.1,
-    serveSideMin: 4,
+    serveDepth: 10,
+    serveLateral: 0,
     receiveMinDepth: 6.5,
     coverMaxDepth: 2.75,
     secondBall: "auto",
@@ -3223,15 +3223,9 @@ function waLineupBundle() {
     }
     return out;
   }
-  function withServeSpot(tpl, depth, sideMin) {
+  function withServeSpot(tpl, depth, lateral) {
     const out = JSON.parse(JSON.stringify(tpl));
-    for (const rk of Object.keys(out.coords.SERVE ?? {})) {
-      const def = out.coords.DEFENCE?.[rk]?.["1"];
-      const r = def?.r ?? 0;
-      const side = Math.abs(r) < 1 ? 1 : Math.sign(r);
-      const lateral = Math.min(4, Math.max(sideMin, Math.abs(r)));
-      out.coords.SERVE[rk]["1"] = { d: depth, r: Math.round(side * lateral * 100) / 100 };
-    }
+    for (const rk of Object.keys(out.coords.SERVE ?? {})) out.coords.SERVE[rk]["1"] = { d: depth, r: lateral };
     return out;
   }
   var BASE_FN = ["S", "OH", "MB", "OP", "OH", "MB"];
@@ -3655,7 +3649,7 @@ function waLineupBundle() {
       blockingPreferences.push({ rotation: r, noBlock, commit: {} });
     }
     const positions = input.positions ? withCoverDepth(withReceiveDepth(
-      withServeSpot(withApproach(opt.symmetricPlacements === false ? input.positions : withSymmetricPlacements(input.positions, opt.setterWeight != null ? { weights: setterWeights, maxR: opt.setterMaxR } : void 0), approach), opt.serveDepth, opt.serveSideMin),
+      withServeSpot(withApproach(opt.symmetricPlacements === false ? input.positions : withSymmetricPlacements(input.positions, opt.setterWeight != null ? { weights: setterWeights, maxR: opt.setterMaxR } : void 0), approach), opt.serveDepth, opt.serveLateral),
       opt.receiveMinDepth
     ), opt.coverMaxDepth) : void 0;
     const resLibero = input.reserves["Libero"];
@@ -3787,10 +3781,7 @@ function waLineupBundle() {
       const cell2 = (ph) => nb[ph].filter((n) => starters.has(n)).join(", ") || "\u2013";
       out.push(`| R${r} | ${who} | ${cell2("DEF_L")} | ${cell2("DEF_M")} | ${cell2("DEF_R")} |`);
     }
-    out.push("", plan.positions ? `**Placements** : mod\xE8le 5-1 rendu sym\xE9trique (lib\xE9ro au centre \xE0 ${SYMMETRIC.liberoBase.d} m en attaque, couverture du passeur et du lib\xE9ro pr\xE8s du point de frappe), approche d'attaque ${DEFAULT_OPTIONS.approachFast} m en quick et ${DEFAULT_OPTIONS.approachHigh} m en high (la zone suit le titulaire) ; serveur \xE0 ${DEFAULT_OPTIONS.serveDepth} m, le long de la ligne de c\xF4t\xE9, c\xF4t\xE9 de sa d\xE9fense (${[1, 2, 3, 4, 5, 6].map((r) => {
-      const p = plan.positions.coords.SERVE?.[String(r)]?.["1"];
-      return p ? `R${r} ${p.r > 0 ? "+" : ""}${p.r}` : null;
-    }).filter(Boolean).join(", ")}) ; point de passe le long du filet (r, m) : ${[1, 2, 3, 4, 5, 6].map((r) => {
+    out.push("", plan.positions ? `**Placements** : mod\xE8le 5-1 rendu sym\xE9trique (lib\xE9ro au centre \xE0 ${SYMMETRIC.liberoBase.d} m en attaque, couverture du passeur et du lib\xE9ro pr\xE8s du point de frappe), approche d'attaque ${DEFAULT_OPTIONS.approachFast} m en quick et ${DEFAULT_OPTIONS.approachHigh} m en high (la zone suit le titulaire) ; serveur \xE0 ${DEFAULT_OPTIONS.serveDepth} m${DEFAULT_OPTIONS.serveLateral === 0 ? ", au centre" : `, r ${DEFAULT_OPTIONS.serveLateral}`} ; point de passe le long du filet (r, m) : ${[1, 2, 3, 4, 5, 6].map((r) => {
       const p = plan.positions.coords.ATTACK?.[String(r)]?.[String(r)];
       return p ? `R${r} ${p.r > 0 ? "+" : ""}${p.r}` : null;
     }).filter(Boolean).join(", ")}${res.setterWeight != null ? ` (barycentre des points de frappe, poids HIGH 3 / MID 2 / LOW 1 \xE0 la puissance ${res.setterWeight})` : " (fixe)"}.` : "**Placements** : non g\xE9r\xE9s (pas de mod\xE8le), ceux de l'\xE9cran sont gard\xE9s.");
