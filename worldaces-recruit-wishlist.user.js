@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – wishlist de recrutement
 // @namespace    peariforme.worldaces
-// @version      1.3.0.202612192246
+// @version      1.3.0.202612221035
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @description  Sur la page de recrutement : calcule la wishlist conseillée (3 rôles, 3 traits, 3 signes ; moteur public + nos params) à partir de l'effectif déjà chargé par la page, et remplit le formulaire au clic ; tu vérifies et tu cliques toi-même sur Save. Aucune requête vers le site, aucun en-tête lu.
@@ -44,7 +44,7 @@
   ));
 
   var require_heap = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../../../tmp/up/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -318,7 +318,7 @@
   });
 
   var require_heap2 = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../../../tmp/up/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -3373,8 +3373,19 @@
     libero: "LIBERO"
   };
   var gameCode = (s) => String(s).trim().toUpperCase().replace(/[\s'-]+/g, "_");
+  var WISHLIST_EXCLUDED_TRAITS = ["Meteor Serve", "Float Serve", "Hunter", "True Leader", "Tenacious", "Overachiever", "Crafty"];
+  var EXCLUDED_CODES = new Set(WISHLIST_EXCLUDED_TRAITS.map((t) => gameCode(t)));
+  function withoutExcludedTraits(paramsJson, excluded = WISHLIST_EXCLUDED_TRAITS) {
+    const out = structuredClone(paramsJson);
+    const ex = new Set(excluded.map(gameCode));
+    for (const r of Object.values(out?.roles ?? {})) {
+      for (const k of Object.keys(r?.traitBonuses ?? {})) if (ex.has(gameCode(k))) r.traitBonuses[k] = 0;
+    }
+    return out;
+  }
   function adviseWishlist(e, csv, paramsJson) {
     const params = e.parseParams(JSON.stringify(paramsJson));
+    const recruitParams = e.parseParams(JSON.stringify(withoutExcludedTraits(paramsJson)));
     const players = e.parseCSVText(csv);
     const avail = e.analyzeAvailability(players, params);
     const rankings = e.rankAll(avail.pool, params);
@@ -3383,16 +3394,17 @@
     const subSlots = e.LineupBuilder.getFiveOneSubSlots();
     const subs = lb.getSubstitutes(lineup, subSlots);
     const starters = Object.values(lineup).filter(Boolean);
-    const r = e.analyzeRecruitment(starters.map((s) => s.player), rankings, lineup, subs, subSlots, params, e.ROLE_LABELS);
+    const r = e.analyzeRecruitment(starters.map((s) => s.player), rankings, lineup, subs, subSlots, recruitParams, e.ROLE_LABELS);
+    const traits = r.top3Traits.filter((x) => !EXCLUDED_CODES.has(gameCode(x.trait)));
     return {
       wishlist: {
         roles: r.top3Roles.map((x) => ROLE_CODE[x.role] ?? gameCode(x.role)),
-        traits: r.top3Traits.map((x) => gameCode(x.trait)),
+        traits: traits.map((x) => gameCode(x.trait)),
         signs: r.top3Signs.map((x) => gameCode(x.sign))
       },
       reasons: {
         roles: r.top3Roles.map((x) => x.reason),
-        traits: r.top3Traits.map((x) => x.reason),
+        traits: traits.map((x) => x.reason),
         signs: r.top3Signs.map((x) => x.reason)
       },
       starters: starters.map((s) => s.player.fullName)
@@ -3406,7 +3418,7 @@
     const out = { ...current };
     for (const c of CATEGORIES) {
       const picked = advice[c].slice(0, 3);
-      for (const x of current[c] ?? []) if (picked.length < 3 && x && !picked.includes(x)) picked.push(x);
+      for (const x of current[c] ?? []) if (picked.length < 3 && x && !picked.includes(x) && !(c === "traits" && EXCLUDED_CODES.has(x))) picked.push(x);
       out[c] = picked;
     }
     return out;
