@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – exporter un match
 // @namespace    peariforme.worldaces
-// @version      1.2.0.202612222122
+// @version      1.3.0.202612222127
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-match-copy.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-match-copy.user.js
 // @description  Enregistre dans un fichier .json (ou copie) le détail du match que la page a déjà chargé (effectifs, stats, traits, signes, tactiques jouées, échanges), ou les données d'une Epic Battle d'event (/battle/…). Aucune requête vers le site, aucun en-tête lu.
@@ -22,6 +22,8 @@
 // échanges), quel que soit le chemin, lu par fetch ou XMLHttpRequest. S'il n'est toujours pas trouvé, le
 // bouton devient « Diagnostic » : un fichier avec les réponses liées au match et la liste des appels
 // vus (chemin, mode de lecture, type, clés), sans paramètres d'adresse ni clés sensibles.
+// v1.3 : `/match/{id}` rend un résumé de même forme, mais avec des `rallies` vides (constaté le
+// 22/12/2026) : il ne compte plus comme le match, il faut au moins un échange. Le bouton le signale.
 (function () {
   'use strict';
   const DETAIL = /^https:\/\/api\.worldaces\.site\/match\/([A-Za-z0-9-]+)\/detail(\?|$)/;
@@ -50,7 +52,7 @@
   }
 
   const isMatch = (v) => !!v && typeof v === 'object' && !!v.homeTeam && !!v.awayTeam &&
-    Array.isArray(v.sets) && v.sets.some((x) => x && Array.isArray(x.rallies));
+    Array.isArray(v.sets) && v.sets.some((x) => x && Array.isArray(x.rallies) && x.rallies.length > 0);
   /** Le détail du match dans une réponse : à la racine ou sous une ou deux clés (« data », « match »…). */
   function findMatch(v, depth) {
     if (isMatch(v)) return v;
@@ -140,12 +142,17 @@
   }
   function diagnostic() {
     return JSON.stringify({
-      kind: 'match-diagnostic', version: '1.2.0', pageUrl: location.origin + location.pathname,
+      kind: 'match-diagnostic', version: '1.3.0', pageUrl: location.origin + location.pathname,
       capturedAt: new Date().toISOString(), scriptStart: scriptStart + 'ms',
       lastMatch: match && { id: match.id, path: match.path },
       calls, network: network(), channels,
       responses: relatedHere().map((k) => related[k]),
     });
+  }
+  /** Le résumé du match affiché est arrivé, mais pas ses échanges. */
+  function summaryHere() {
+    const id = pageId();
+    return !!id && relatedHere().some((k) => { const b = related[k].body; return b && b.id === id && Array.isArray(b.sets); });
   }
   /** Réponses gardées pour la page affichée (on peut avoir ouvert plusieurs matchs). */
   function relatedHere() {
@@ -221,7 +228,7 @@
     box.style.display = here ? 'flex' : 'none';
     bFile.style.background = ready ? '#047857' : '#b45309';
     const what = isBattle() ? 'Battle' : 'Match';
-    bFile.textContent = ready ? '⬇ ' + what + (isBattle() ? ' ' + nb + ' rép.' : '') + ' (' + Math.round(payload().length / 1024) + ' Ko)' : what + ' pas trouvé : ⬇ diagnostic';
+    bFile.textContent = ready ? '⬇ ' + what + (isBattle() ? ' ' + nb + ' rép.' : '') + ' (' + Math.round(payload().length / 1024) + ' Ko)' : (summaryHere() ? 'Résumé sans les échanges : ouvre le play-by-play (⬇ diagnostic)' : what + ' pas trouvé : ⬇ diagnostic');
     bCopy.style.display = ready ? 'block' : 'none';
   }
   function ok() { return isBattle() ? Object.keys(battle).length > 0 : !!match && location.pathname.indexOf(match.id) >= 0; }
