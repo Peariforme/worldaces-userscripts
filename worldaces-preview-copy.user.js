@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – exporter la preview d'un match
 // @namespace    peariforme.worldaces
-// @version      1.0.0.202612221241
+// @version      1.1.0.202612221259
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-preview-copy.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-preview-copy.user.js
 // @description  Sur la page preview d'un match à venir, enregistre dans un fichier .json (ou copie) ce que la page a déjà chargé : les deux équipes, leurs matchs récents et nos réglages. Aucune requête vers le site, aucun en-tête lu.
@@ -17,10 +17,12 @@
 // Format lu par le skill worldaces-matchup : { source: 'worldaces-preview', responses: [{ path, data }] }
 //  - /match/preview/<id>        : les deux équipes, forme, face-à-face ;
 //  - /match/preview/<id>/recent : les derniers matchs de chaque équipe ;
-//  - /team/manage               : notre équipe et ses tactiques. La page peut le charger deux fois
-//    (ligue et WNL) : on garde une réponse par équipe et on exporte celle qui joue ce match.
-// L'écran de la WNL ou de la coupe n'a pas été vérifié : toute réponse dont le chemin contient
-// « preview » ou l'id de la page est gardée, et `seen` liste les chemins vus (sans leur contenu).
+//  - /team/manage               : notre équipe et ses tactiques, si elle joue ce match.
+// Vérifié le 22/12/2026 sur une preview WNL (SOL – DRO) : cette page ne charge que l'équipe de
+// ligue. L'équipe nationale n'arrive que sur la page de sa lineup (/wnl/manage/lineup/…) : v1.1
+// garde donc la dernière réponse /team/manage de chacune de nos équipes, sans clés sensibles, dans
+// le stockage local du navigateur (`savedAt` = date de lecture), et la reprend sur la preview.
+// `seen` liste les chemins vus (sans leur contenu).
 (function () {
   'use strict';
   const API = /^https:\/\/api\.worldaces\.site(\/[^?#]*)/;
@@ -30,7 +32,8 @@
   const PREVIEW = /^(.*\/preview\/([^/]+))(\/recent)?$/;
 
   const byPath = {};   // chemin → réponse nettoyée (la dernière)
-  const manage = {};   // id d'équipe → réponse /team/manage
+  const manage = {};   // id d'équipe → { savedAt, data } (réponse /team/manage)
+  const STORE = 'wa-preview-manage:';
   const seen = new Set();
   let here = { page: '', id: '' }; // page où une preview a été reçue, si son adresse ne le dit pas
 
@@ -45,6 +48,21 @@
       return out;
     }
     return v;
+  }
+
+  function remember(teamId, data) {
+    manage[teamId] = { savedAt: new Date().toISOString(), data };
+    try { localStorage.setItem(STORE + teamId, JSON.stringify(manage[teamId])); } catch (e) {}
+  }
+  /** Nos équipes : celles lues sur cette page, sinon la dernière lecture gardée. */
+  function stored() {
+    try {
+      for (const k of Object.keys(localStorage)) {
+        const id = k.startsWith(STORE) && k.slice(STORE.length);
+        if (id && !manage[id]) manage[id] = JSON.parse(localStorage.getItem(k));
+      }
+    } catch (e) {}
+    return manage;
   }
 
   /** Id du match affiché : dans l'adresse, sinon celui de la preview reçue sur cette page. */
@@ -65,7 +83,7 @@
     try {
       const body = get();
       if (!body || typeof body !== 'object') return;
-      if (isManage) { if (body.team && body.team.id) manage[body.team.id] = redact(body); }
+      if (isManage) { if (body.team && body.team.id) remember(body.team.id, redact(body)); }
       else {
         byPath[path] = redact(body);
         const m = PREVIEW.exec(path);
@@ -95,10 +113,9 @@
     const main = paths.find((p) => { const m = PREVIEW.exec(p); return m && !m[3]; });
     const recent = paths.find((p) => { const m = PREVIEW.exec(p); return m && m[3]; });
     const preview = main ? byPath[main] : null;
-    const playing = preview ? [preview.homeTeam, preview.awayTeam].map((t) => t && t.id) : [];
-    const all = Object.keys(manage);
-    const mine = all.filter((t) => playing.includes(t));
-    return { paths, preview, recent: !!recent, mine: mine.length > 0, teams: mine.length ? mine : all };
+    const sides = preview ? [preview.homeTeam, preview.awayTeam].filter(Boolean) : [];
+    const mine = Object.keys(stored()).filter((t) => sides.some((x) => x.id === t));
+    return { paths, preview, recent: !!recent, mine, national: sides.some((x) => x.isNational) };
   }
 
   function payload(c) {
@@ -107,7 +124,7 @@
       page: location.pathname,
       capturedAt: new Date().toISOString(),
       responses: c.paths.map((p) => ({ path: p, data: byPath[p] }))
-        .concat(c.teams.map((t) => ({ path: '/team/manage', data: manage[t] }))),
+        .concat(c.mine.map((t) => ({ path: '/team/manage', savedAt: manage[t].savedAt, data: manage[t].data }))),
       seen: [...seen],
     });
   }
@@ -128,7 +145,7 @@
     return navigator.clipboard.writeText(t);
   }
 
-  let box, bFile, bCopy;
+  let box, hint, bFile, bCopy;
   function button(label, bg, onclick) {
     const b = document.createElement('button');
     b.textContent = label;
@@ -141,24 +158,29 @@
     if (!box) {
       box = document.createElement('div');
       // Au-dessus du bouton de worldaces-match-copy, visible lui aussi sur les pages /match/….
-      box.style.cssText = 'position:fixed;right:10px;bottom:135px;z-index:2147483647;display:none;gap:6px';
+      box.style.cssText = 'position:fixed;right:10px;bottom:135px;z-index:2147483647;display:none;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100vw - 20px)';
+      hint = document.createElement('div');
+      hint.style.cssText = 'flex-basis:100%;text-align:right;color:#fff;font:13px sans-serif;text-shadow:0 0 4px #000,0 0 4px #000';
       bFile = button('', '#1d4ed8', function () {
         try { download(current()); flash(bFile, '✓ Fichier'); } catch (e) { flash(bFile, '✗ Échec'); }
       });
       bCopy = button('Copier', '#475569', function () {
         copy(payload(current())).then(() => flash(bCopy, '✓ Copié'), () => flash(bCopy, '✗ Échec'));
       });
-      box.append(bFile, bCopy);
+      box.append(hint, bFile, bCopy);
       document.body.appendChild(box);
     }
     box.style.display = onPage() ? 'flex' : 'none';
     if (!onPage()) return;
     const c = current();
     // Même incomplet, on peut exporter : `seen` dit alors ce que la page a chargé à la place.
-    const missing = [!c.preview && 'équipes', !c.recent && 'matchs récents', !c.mine && 'notre équipe'].filter(Boolean);
+    const missing = [!c.preview && 'équipes', !c.recent && 'matchs récents', !c.mine.length && 'notre tactique'].filter(Boolean);
     bFile.style.background = missing.length ? '#b45309' : '#1d4ed8';
     bFile.textContent = '⬇ Preview (' + Math.round(payload(c).length / 1024) + ' Ko)'
       + (missing.length ? ' · manque : ' + missing.join(', ') : '');
+    // Sans la tactique, le fichier reste utilisable : on dit seulement où la page la charge.
+    hint.style.display = c.preview && !c.mine.length ? 'block' : 'none';
+    hint.textContent = 'Si on joue ce match : ouvre la page lineup ' + (c.national ? 'WNL' : 'de l’équipe') + ', puis reviens ici.';
     bCopy.textContent = 'Copier';
   }
   function flash(b, msg) { b.textContent = msg; setTimeout(refresh, 1500); }
