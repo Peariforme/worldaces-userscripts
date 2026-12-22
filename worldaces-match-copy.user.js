@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – exporter un match
 // @namespace    peariforme.worldaces
-// @version      1.1.0.202612201635
+// @version      1.2.0.202612222122
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-match-copy.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-match-copy.user.js
 // @description  Enregistre dans un fichier .json (ou copie) le détail du match que la page a déjà chargé (effectifs, stats, traits, signes, tactiques jouées, échanges), ou les données d'une Epic Battle d'event (/battle/…). Aucune requête vers le site, aucun en-tête lu.
@@ -12,22 +12,32 @@
 // ==/UserScript==
 
 // Usage : ouvrir le match (/match/{id} ou son play-by-play), attendre que le bouton passe au
-// vert, puis « Fichier » (téléchargement, recommandé : le copier-coller mobile tronque les longs
+// vert (orange = match pas trouvé), puis « Fichier » (téléchargement, recommandé : le copier-coller mobile tronque les longs
 // textes) ou « Copier ». Le fichier se lit avec `src/match-analysis` (format de `/match/{id}/detail`).
 // v1.1 : aussi sur `/battle/{id}` (Epic Battle d'event). L'appel API de cet écran n'est pas encore
 // connu : on garde toutes les réponses JSON de l'API dont le chemin contient l'id de la battle ou
 // « battle », la dernière par chemin, et on les exporte ensemble (`responses`).
+// v1.2 : le 22/12/2026 le bouton est resté sur « Match pas encore chargé » (adresse ou format de l'API
+// changé, cause pas encore connue). Le match est donc reconnu à son contenu (deux équipes, sets avec
+// échanges), quel que soit le chemin, lu par fetch ou XMLHttpRequest. S'il n'est toujours pas trouvé, le
+// bouton devient « Diagnostic » : un fichier avec les réponses liées au match et la liste des appels
+// vus (chemin, mode de lecture, type, clés), sans paramètres d'adresse ni clés sensibles.
 (function () {
   'use strict';
   const DETAIL = /^https:\/\/api\.worldaces\.site\/match\/([A-Za-z0-9-]+)\/detail(\?|$)/;
-  const PAGE = /^\/(match|battle)\//;
+  const PAGE = /^\/(match(?!\/preview)|battle)\//;
+  const FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
   const API = /^https:\/\/api\.worldaces\.site(\/[^?#]*)/;
   const battle = {}; // chemin → { url, body } (dernière réponse), pour /battle/{id}
   function pageId() { const m = /^\/(?:match|battle)\/([A-Za-z0-9-]+)/.exec(location.pathname); return m ? m[1] : ''; }
   function isBattle() { return /^\/battle\//.test(location.pathname); }
   // Mêmes clés masquées que le serveur de capture (src/match-analysis/capture/sanitize.ts).
-  const SENSITIVE_KEY = /token|password|passwd|secret|authorization|cookie|session|apikey|api_key|bearer|jwt|refresh/i;
-  let match = null; // { id, body }
+  const SENSITIVE_KEY = /token|password|passwd|secret|authorization|cookie|session|apikey|api_key|bearer|jwt|refresh|email/i;
+  let match = null; // { id, body, path }
+  const related = {}; // chemin → réponse liée au match affiché (dernière), pour le diagnostic
+  const calls = [];   // appels lus par la page : chemin, mode de lecture, type, clés (jamais les valeurs)
+  const channels = []; // Worker / WebSocket ouverts par la page (adresse sans paramètres)
+  const scriptStart = Math.round(performance.now());
 
   function redact(v) {
     if (Array.isArray(v)) return v.map(redact);
@@ -39,36 +49,109 @@
     return v;
   }
 
-  // Le jeu garde sa propre référence à fetch : on écoute la lecture de la réponse.
-  const RP = Response.prototype;
-  const oJson = RP.json;
-  const oText = RP.text;
-  function grab(url, get) {
-    const a = API.exec(url || '');
-    if (a && isBattle()) {
-      const id = pageId();
-      if ((id && a[1].indexOf(id) >= 0) || /battle/i.test(a[1])) {
-        try {
-          const body = get();
-          if (body && typeof body === 'object') { battle[a[1]] = { url: 'https://api.worldaces.site' + a[1], body: redact(body) }; refresh(); }
-        } catch (e) {}
-      }
-    }
-    const m = DETAIL.exec(url || '');
-    if (!m) return;
+  const isMatch = (v) => !!v && typeof v === 'object' && !!v.homeTeam && !!v.awayTeam &&
+    Array.isArray(v.sets) && v.sets.some((x) => x && Array.isArray(x.rallies));
+  /** Le détail du match dans une réponse : à la racine ou sous une ou deux clés (« data », « match »…). */
+  function findMatch(v, depth) {
+    if (isMatch(v)) return v;
+    if (!v || typeof v !== 'object' || Array.isArray(v) || depth >= 2) return null;
+    for (const k of Object.keys(v)) { const m = findMatch(v[k], depth + 1); if (m) return m; }
+    return null;
+  }
+  const clean = (url) => { try { const u = new URL(url, location.href); return u.origin + u.pathname; } catch (e) { return ''; } };
+  const isSite = (url) => /^https:\/\/([\w-]+\.)*worldaces\.site\//.test(url);
+
+  /** Une réponse lue par la page. `get` rend le JSON, ou lève une erreur si ce n'en est pas. */
+  function grab(rawUrl, via, type, get) {
+    const url = clean(rawUrl || '');
+    if (!isSite(url)) return;
+    const path = new URL(url).pathname;
+    if (FORBIDDEN.test(path)) return;
+    const call = { url, via, type: type || '', page: location.pathname };
+    calls.push(call);
+    if (calls.length > 80) calls.shift();
     try {
       const body = get();
-      if (body && typeof body === 'object') { match = { id: m[1], body: redact(body) }; refresh(); }
+      if (!body || typeof body !== 'object') { call.keys = typeof body; return; }
+      call.keys = Array.isArray(body) ? 'tableau[' + body.length + ']' : Object.keys(body).slice(0, 20).join(',');
+      const id = pageId();
+      if (isBattle()) {
+        const a = API.exec(url);
+        if (a && ((id && a[1].indexOf(id) >= 0) || /battle/i.test(a[1]))) battle[a[1]] = { url, body: redact(body) };
+        return;
+      }
+      const m = findMatch(body, 0);
+      const inPath = DETAIL.exec(url);
+      if (m) match = { id: String(m.id || (inPath ? inPath[1] : id)), body: redact(m), path };
+      else if (PAGE.test(location.pathname) && ((id && path.indexOf(id) >= 0) || /match|replay|rall/i.test(path))) related[url] = { url, page: location.pathname, body: redact(body) };
+    } catch (e) { call.error = String(e && e.message).slice(0, 80); } finally { refresh(); }
+  }
+
+  // Le jeu garde sa propre référence à fetch : on écoute la lecture de la réponse.
+  const RP = Response.prototype;
+  const typeOf = (r) => { try { return r.headers.get('content-type') || ''; } catch (e) { return ''; } };
+  function hook(name, toJson) {
+    const orig = RP[name];
+    if (typeof orig !== 'function') return;
+    RP[name] = function () {
+      const url = this.url, type = this.status + ' ' + typeOf(this);
+      return orig.apply(this, arguments).then(function (v) { try { grab(url, name, type, () => toJson(v)); } catch (e) {} return v; });
+    };
+  }
+  const decode = (buf) => {
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf)); } catch (e) { throw new Error('pas du JSON, ' + buf.byteLength + ' octets'); }
+  };
+  hook('json', (d) => d);
+  hook('text', (t) => JSON.parse(t));
+  hook('arrayBuffer', decode);
+  hook('bytes', decode);
+  hook('blob', (b) => { throw new Error('blob, ' + b.size + ' octets'); });
+  const XP = XMLHttpRequest.prototype;
+  const oSend = XP.send;
+  XP.send = function () {
+    const x = this;
+    x.addEventListener('load', function () {
+      try {
+        const type = x.status + ' ' + (x.getResponseHeader('content-type') || '');
+        grab(x.responseURL, 'xhr ' + x.responseType, type, function () {
+          if (x.responseType === 'json') return x.response;
+          if (x.responseType === '' || x.responseType === 'text') return JSON.parse(x.responseText);
+          if (x.responseType === 'arraybuffer') return decode(x.response);
+          throw new Error(x.responseType);
+        });
+      } catch (e) {}
+    });
+    return oSend.apply(this, arguments);
+  };
+  // Un match chargé par un Worker ou un WebSocket ne passerait pas par ici : on note qu'il y en a.
+  for (const name of ['Worker', 'SharedWorker', 'WebSocket', 'EventSource']) {
+    try {
+      if (window[name]) window[name] = new Proxy(window[name], { construct(t, args, nt) { try { channels.push(name + ' ' + clean(String(args[0]))); } catch (e) {} return Reflect.construct(t, args, nt === undefined ? t : nt); } });
     } catch (e) {}
   }
-  RP.json = function () {
-    const url = this.url;
-    return oJson.call(this).then(function (d) { grab(url, () => d); return d; });
-  };
-  RP.text = function () {
-    const url = this.url;
-    return oText.call(this).then(function (t) { grab(url, () => JSON.parse(t)); return t; });
-  };
+
+  /** Appels vus par le navigateur (même avant le script), sans leurs paramètres. */
+  function network() {
+    try {
+      return performance.getEntriesByType('resource')
+        .filter((e) => /^(fetch|xmlhttprequest|other|beacon)$/.test(e.initiatorType) && isSite(e.name) && !FORBIDDEN.test(clean(e.name)))
+        .map((e) => Math.round(e.startTime) + 'ms ' + e.initiatorType + ' ' + (e.responseStatus || '?') + ' ' + clean(e.name)).slice(-80);
+    } catch (e) { return ['erreur : ' + e.message]; }
+  }
+  function diagnostic() {
+    return JSON.stringify({
+      kind: 'match-diagnostic', version: '1.2.0', pageUrl: location.origin + location.pathname,
+      capturedAt: new Date().toISOString(), scriptStart: scriptStart + 'ms',
+      lastMatch: match && { id: match.id, path: match.path },
+      calls, network: network(), channels,
+      responses: relatedHere().map((k) => related[k]),
+    });
+  }
+  /** Réponses gardées pour la page affichée (on peut avoir ouvert plusieurs matchs). */
+  function relatedHere() {
+    const id = pageId();
+    return Object.keys(related).filter((k) => related[k].page === location.pathname || (id && k.indexOf(id) >= 0));
+  }
 
   function battlePayload() {
     return JSON.stringify({
@@ -84,6 +167,7 @@
       url: 'https://api.worldaces.site/match/' + match.id + '/detail',
       method: 'GET', status: 200,
       capturedAt: new Date().toISOString(),
+      sourcePath: match.path,
       body: match.body,
     });
   }
@@ -95,10 +179,11 @@
     return a && c ? (a + '-' + c).replace(/[^\w-]+/g, '_') : match.id.slice(0, 8);
   }
   function download() {
-    const blob = new Blob([payload()], { type: 'application/json' });
+    const diag = !ok();
+    const blob = new Blob([diag ? diagnostic() : payload()], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = (isBattle() ? 'battle-' + pageId().slice(0, 8) : 'match-' + teams() + '-' + match.id.slice(0, 8)) + '.json';
+    a.download = (diag ? 'diagnostic-match-' + pageId().slice(0, 8) : isBattle() ? 'battle-' + pageId().slice(0, 8) : 'match-' + teams() + '-' + match.id.slice(0, 8)) + '.json';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }
@@ -120,7 +205,6 @@
       box = document.createElement('div');
       box.style.cssText = 'position:fixed;right:10px;bottom:80px;z-index:2147483647;display:flex;gap:6px';
       bFile = button('', '#047857', function () {
-        if (!ok()) return;
         try { download(); flash(bFile, '✓ Fichier'); } catch (e) { flash(bFile, '✗ Échec'); }
       });
       bCopy = button('Copier', '#475569', function () {
@@ -133,18 +217,17 @@
     if (!box) return;
     const here = PAGE.test(location.pathname);
     const nb = Object.keys(battle).length;
-    const ready = here && (isBattle() ? nb > 0 : match && location.pathname.indexOf(match.id) >= 0);
+    const ready = here && ok();
     box.style.display = here ? 'flex' : 'none';
-    box.style.opacity = ready ? '1' : '0.5';
+    bFile.style.background = ready ? '#047857' : '#b45309';
     const what = isBattle() ? 'Battle' : 'Match';
-    bFile.textContent = ready ? '⬇ ' + what + (isBattle() ? ' ' + nb + ' rép.' : '') + ' (' + Math.round(payload().length / 1024) + ' Ko)' : what + ' pas encore chargé';
+    bFile.textContent = ready ? '⬇ ' + what + (isBattle() ? ' ' + nb + ' rép.' : '') + ' (' + Math.round(payload().length / 1024) + ' Ko)' : what + ' pas trouvé : ⬇ diagnostic';
     bCopy.style.display = ready ? 'block' : 'none';
   }
-  function ok() { return isBattle() ? Object.keys(battle).length > 0 : !!match; }
+  function ok() { return isBattle() ? Object.keys(battle).length > 0 : !!match && location.pathname.indexOf(match.id) >= 0; }
   function flash(b, msg) {
-    const old = b.textContent;
     b.textContent = msg;
-    setTimeout(function () { b.textContent = old; refresh(); }, 1500);
+    setTimeout(function () { bCopy.textContent = 'Copier'; refresh(); }, 1500);
   }
 
   let last = '';
