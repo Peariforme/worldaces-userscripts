@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.0.0.202612212208
+// @version      1.0.0.202612240615
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -14,7 +14,7 @@
 
 // FICHIER GÉNÉRÉ par src/lineup-plan/build-userscript.mjs (npm run build:lineup) — ne pas modifier à la main.
 // Contient le moteur public (Worldaces-community/Worldaces-tools : lecture de l'effectif, lineup 5-1, chimie),
-// notre params.json, le modèle de placements, les surcouches d'event (params.epic-ball.json)
+// notre params.json, le modèle de placements, les surcouches d'event (params.boss-battle.json, params.epic-ball.json)
 // et worldaces-lineup-apply 1.11.0 (à désactiver s'il est aussi installé seul).
 
 // ---- Partie « calcul » (src/lineup-plan/page.ts + moteur public) ----
@@ -2910,6 +2910,64 @@ function waLineupBundle() {
 
   var positions_5_1_default = { _source: "Placements 5-1 : ceux de la ligue (Pearys, preset actif) corrig\xE9s \xE0 la main dans l'\xE9cran de l'event (\xC2ge des Mythologies, 12/11/2026). Ordre S-OH-MB-OP-OH-MB, passeur emplacement 1 (le plan). Cl\xE9s : phase \u2192 rotation (= zone du passeur) \u2192 zone ; d = distance au filet, r = lat\xE9ral. R1 sans permutation (OH attaque \xE0 droite, OP \xE0 gauche). R1 service : OH (zone 2) et OP (zone 4) invers\xE9s (permutation oubli\xE9e, 13/11/2026). ; DEF_M en V sur les 6 rotations (OH arri\xE8re au fond au centre 7,9 m, lib\xE9ro \xE0 gauche et l\u2019autre arri\xE8re \xE0 droite \xE0 5,6 m), 18/11/2026 ; triple contre (27/11/2026) : DEF_L / DEF_M / DEF_R, les 3 avants au filet c\xF4t\xE9 attaque ; arri\xE8res de DEF_L / DEF_R remis \xE0 ceux du 12/11 (\u2248 6 / 6,1 / 7,3 m, 15/12/2026 : l'arri\xE8re remont\xE9 \xE0 4,5 m du 27/11 faisait monter le kill adverse sur les c\xF4t\xE9s ; DRO, triple contre avec ces arri\xE8res, d\xE9fend bien)", coords: { DEF_L: { "1": { "1": { d: 6.1, r: 2.85 }, "2": { d: 0.4, r: -2 }, "3": { d: 0.4, r: -3.7 }, "4": { d: 0.4, r: -2.9 }, "5": { d: 6, r: -3.4 }, "6": { d: 7.3, r: 0.2 } }, "2": { "1": { d: 6.55, r: -3.15 }, "2": { d: 0.4, r: -2 }, "3": { d: 0.4, r: -3.7 }, "4": { d: 0.4, r: -2.9 }, "5": { d: 6.3, r: 2.9 }, "6": { d: 7.6, r: -0.2 } }, "3": { "1": { d: 7.45, r: 0.05 }, "2": { d: 0.4, r: -2.9 }, "3": { d: 0.4, r: -2 }, "4": { d: 0.4, r: -3.7 }, "5": { d: 6.15, r: -3.25 }, "6": { d: 6.15, r: 3.15 } }, "4": { "1": { d: 6.2, r: 2.9 }, "2": { d: 0.4, r: -3.7 }, "3": { d: 0.4, r: -2.9 }, "4": { d: 0.4, r: -2 }, "5": { d: 7.35, r: 0.05 }, "6": { d: 7.05, r: -2.9 } }, "5": { "1": { d: 6.5, r: -3.25 }, "2": { d: 0.4, r: -2 }, "3": { d: 0.4, r: -3.7 }, "4": { d: 0.4, r: -2.9 }, "5": { d: 6.25, r: 2.95 }, "6": { d: 7.5, r: -0.1 } }, "6": { "1": { d: 7.65, r: 0.05 }, "2": { d: 0.4, r: -2.9 }, "3": { d: 0.4, r: -2 }, "4": { d: 0.4, r: -3.7 }, "5": { d: 6.8, r: -3.25 }, "6": { d: 6.2, r: 2.75 } } }, DEF_M: { "1": { "1": { d: 5.6, r: 3.5 }, "2": { d: 0.4, r: -0.8 }, "3": { d: 0.4, r: 0 }, "4": { d: 0.4, r: 0.8 }, "5": { d: 7.9, r: 0.3 }, "6": { d: 5.6, r: -3.2 } }, "2": { "1": { d: 5.6, r: -3.2 }, "2": { d: 0.4, r: 0.8 }, "3": { d: 0.4, r: -0.8 }, "4": { d: 0.4, r: 0 }, "5": { d: 5.6, r: 3.5 }, "6": { d: 7.9, r: 0.3 } }, "3": { "1": { d: 7.9, r: 0.3 }, "2": { d: 0.4, r: 0 }, "3": { d: 0.4, r: 0.8 }, "4": { d: 0.4, r: -0.8 }, "5": { d: 5.6, r: -3.2 }, "6": { d: 5.6, r: 3.5 } }, "4": { "1": { d: 5.6, r: 3.5 }, "2": { d: 0.4, r: -0.8 }, "3": { d: 0.4, r: 0 }, "4": { d: 0.4, r: 0.8 }, "5": { d: 7.9, r: 0.3 }, "6": { d: 5.6, r: -3.2 } }, "5": { "1": { d: 5.6, r: -3.2 }, "2": { d: 0.4, r: 0.8 }, "3": { d: 0.4, r: -0.8 }, "4": { d: 0.4, r: 0 }, "5": { d: 5.6, r: 3.5 }, "6": { d: 7.9, r: 0.3 } }, "6": { "1": { d: 7.9, r: 0.3 }, "2": { d: 0.4, r: 0 }, "3": { d: 0.4, r: 0.8 }, "4": { d: 0.4, r: -0.8 }, "5": { d: 5.6, r: -3.2 }, "6": { d: 5.6, r: 3.5 } } }, DEF_R: { "1": { "1": { d: 6.7, r: 3.35 }, "2": { d: 0.4, r: 2.9 }, "3": { d: 0.4, r: 3.7 }, "4": { d: 0.4, r: 2 }, "5": { d: 7.7, r: 0.4 }, "6": { d: 6.3, r: -2.65 } }, "2": { "1": { d: 6.15, r: -2.65 }, "2": { d: 0.4, r: 3.7 }, "3": { d: 0.4, r: 2 }, "4": { d: 0.4, r: 2.9 }, "5": { d: 7.15, r: 3.3 }, "6": { d: 7.8, r: 0.1 } }, "3": { "1": { d: 7.7, r: -0.1 }, "2": { d: 0.4, r: 2.9 }, "3": { d: 0.4, r: 3.7 }, "4": { d: 0.4, r: 2 }, "5": { d: 5.8, r: -2.75 }, "6": { d: 6.65, r: 3.4 } }, "4": { "1": { d: 7, r: 3.25 }, "2": { d: 0.4, r: 2 }, "3": { d: 0.4, r: 2.9 }, "4": { d: 0.4, r: 3.7 }, "5": { d: 7.55, r: -0.55 }, "6": { d: 5.35, r: -2.95 } }, "5": { "1": { d: 5.9, r: -2.95 }, "2": { d: 0.4, r: 3.7 }, "3": { d: 0.4, r: 2 }, "4": { d: 0.4, r: 2.9 }, "5": { d: 6.95, r: 3.25 }, "6": { d: 7.7, r: -0.4 } }, "6": { "1": { d: 7.75, r: -0.25 }, "2": { d: 0.4, r: 2.9 }, "3": { d: 0.4, r: 3.7 }, "4": { d: 0.4, r: 2 }, "5": { d: 5.7, r: -2.75 }, "6": { d: 6.8, r: 3.35 } } }, SERVE: { "1": { "1": { d: 10.05, r: 2.6 }, "2": { d: 0.6, r: 2.75 }, "3": { d: 0.5, r: 0 }, "4": { d: 0.5, r: -2.5 }, "5": { d: 6.65, r: 0.1 }, "6": { d: 4.7, r: -2 } }, "2": { "1": { d: 9.6, r: -3.2 }, "2": { d: 0.6, r: 2.35 }, "3": { d: 0.6, r: -2.55 }, "4": { d: 0.5, r: -0.2 }, "5": { d: 5, r: 3.25 }, "6": { d: 7.4, r: 0.15 } }, "3": { "1": { d: 10.1, r: -0.3 }, "2": { d: 0.55, r: -0.05 }, "3": { d: 0.6, r: 2.45 }, "4": { d: 0.6, r: -2.7 }, "5": { d: 5.3, r: -2.75 }, "6": { d: 5.3, r: 2.7 } }, "4": { "1": { d: 9.6, r: 2.45 }, "2": { d: 0.5, r: -2.5 }, "3": { d: 0.5, r: 0 }, "4": { d: 0.5, r: 2.4 }, "5": { d: 6.5, r: 0 }, "6": { d: 5, r: -2.5 } }, "5": { "1": { d: 10, r: -2.5 }, "2": { d: 0.65, r: 2.8 }, "3": { d: 0.8, r: -2.85 }, "4": { d: 0.6, r: 0.05 }, "5": { d: 4.75, r: 2.85 }, "6": { d: 6.95, r: 0 } }, "6": { "1": { d: 10, r: 0 }, "2": { d: 0.45, r: 0.05 }, "3": { d: 0.5, r: 2.45 }, "4": { d: 0.45, r: -2.8 }, "5": { d: 4.6, r: -2.65 }, "6": { d: 4.7, r: 2.6 } } }, ATK_Z1: { "1": { "1": { d: 0.5, r: 1.5 }, "2": { d: 3.75, r: -5 }, "3": { d: 3, r: 0.25 }, "4": { d: 3.75, r: 5 }, "5": { d: 6.5, r: 0 }, "6": { d: 4.5, r: -2.5 } }, "2": { "1": { d: 5.1, r: -2 }, "2": { d: 1.5, r: 2.3 }, "3": { d: 2.95, r: -2.75 }, "4": { d: 4.25, r: 2 }, "5": { d: 6.4, r: 5.05 }, "6": { d: 4.85, r: 0.15 } }, "3": { "1": { d: 6.5, r: -0.15 }, "2": { d: 3, r: 0.35 }, "3": { d: 1.75, r: 2.4 }, "4": { d: 1.2, r: -2.3 }, "5": { d: 3.7, r: -2.5 }, "6": { d: 5.4, r: 5.2 } }, "4": { "1": { d: 6.5, r: 4.9 }, "2": { d: 3.25, r: 0.35 }, "3": { d: 3, r: 0.25 }, "4": { d: 0.95, r: 1.75 }, "5": { d: 5.15, r: 3.1 }, "6": { d: 5.7, r: 3.05 } }, "5": { "1": { d: 4.65, r: -2.35 }, "2": { d: 3.65, r: 4.8 }, "3": { d: 1.6, r: -1.8 }, "4": { d: 3.05, r: 0.4 }, "5": { d: 2.35, r: 2.35 }, "6": { d: 5.7, r: -2.55 } }, "6": { "1": { d: 6.2, r: -0.4 }, "2": { d: 3, r: 0.2 }, "3": { d: 3.65, r: 5.2 }, "4": { d: 5.7, r: 0.45 }, "5": { d: 3.5, r: -3 }, "6": { d: 2.7, r: 2.05 } } }, ATK_Z2: { "1": { "1": { d: 2.05, r: 1.65 }, "2": { d: 0.5, r: -4 }, "3": { d: 1, r: -2.5 }, "4": { d: 3.5, r: 0.75 }, "5": { d: 4.45, r: 0.05 }, "6": { d: 4.45, r: 3.15 } }, "2": { "1": { d: 4.65, r: -0.8 }, "2": { d: 0.75, r: 1.75 }, "3": { d: 1.85, r: -1.75 }, "4": { d: 1.7, r: 2.2 }, "5": { d: 2.15, r: 4.25 }, "6": { d: 6.25, r: 2 } }, "3": { "1": { d: 4.5, r: 1.5 }, "2": { d: 0.9, r: 0.3 }, "3": { d: 1.85, r: 2.5 }, "4": { d: 1.7, r: -1.95 }, "5": { d: 2.95, r: -1.75 }, "6": { d: 2.25, r: 3.2 } }, "4": { "1": { d: 3.5, r: 0.75 }, "2": { d: 0.5, r: -4 }, "3": { d: 1, r: -2.5 }, "4": { d: 2.55, r: 1.4 }, "5": { d: 3.4, r: -0.05 }, "6": { d: 3.8, r: -3.45 } }, "5": { "1": { d: 4.3, r: 3.15 }, "2": { d: 0.9, r: 3.7 }, "3": { d: 2.4, r: -2.2 }, "4": { d: 2, r: 2.35 }, "5": { d: 1.5, r: 2.2 }, "6": { d: 4.6, r: 3.4 } }, "6": { "1": { d: 2.9, r: 1.2 }, "2": { d: 0.8, r: 0.35 }, "3": { d: 2.4, r: 3 }, "4": { d: 5.8, r: 0.05 }, "5": { d: 2.9, r: -2.65 }, "6": { d: 2.35, r: 2.25 } } }, ATK_Z3: { "1": { "1": { d: 2.1, r: 2.2 }, "2": { d: 3.65, r: -1.7 }, "3": { d: 0.75, r: 0.5 }, "4": { d: 2.25, r: 2.6 }, "5": { d: 5.2, r: 0.05 }, "6": { d: 2.65, r: -1.95 } }, "2": { "1": { d: 3.5, r: -3.45 }, "2": { d: 1.95, r: 2.1 }, "3": { d: 0.9, r: -4.15 }, "4": { d: 1.8, r: -2.5 }, "5": { d: 3.4, r: 0.5 }, "6": { d: 4.95, r: 0.45 } }, "3": { "1": { d: 5.1, r: 3.15 }, "2": { d: 1.85, r: 2.6 }, "3": { d: 0.8, r: 1.75 }, "4": { d: 2.15, r: -1.7 }, "5": { d: 4.9, r: -1.25 }, "6": { d: 1.9, r: 4.15 } }, "4": { "1": { d: 2.25, r: 2.6 }, "2": { d: 2.5, r: -2.45 }, "3": { d: 0.75, r: 0.5 }, "4": { d: 1.95, r: 2.15 }, "5": { d: 3.1, r: 1.3 }, "6": { d: 3.85, r: -2.3 } }, "5": { "1": { d: 3.6, r: -3.25 }, "2": { d: 3.55, r: 0.75 }, "3": { d: 1, r: -4.1 }, "4": { d: 2.05, r: -2.65 }, "5": { d: 1.35, r: 1.7 }, "6": { d: 4, r: -0.65 } }, "6": { "1": { d: 3.75, r: 3.45 }, "2": { d: 1.05, r: -0.1 }, "3": { d: 0.8, r: 4 }, "4": { d: 4.3, r: 3.25 }, "5": { d: 4.45, r: 2.95 }, "6": { d: 1.9, r: 1.5 } } }, ATK_Z4: { "1": { "1": { d: 1.15, r: 1.6 }, "2": { d: 3.8, r: 0.5 }, "3": { d: 1, r: 0.3 }, "4": { d: 0.5, r: 4 }, "5": { d: 4.45, r: 3.35 }, "6": { d: 3.85, r: -3 } }, "2": { "1": { d: 2.85, r: -2.15 }, "2": { d: 2.1, r: 2.25 }, "3": { d: 2.05, r: -2.75 }, "4": { d: 0.9, r: 0.05 }, "5": { d: 2.75, r: 3.05 }, "6": { d: 5.55, r: 0.55 } }, "3": { "1": { d: 4.25, r: 0.3 }, "2": { d: 2.1, r: -2.45 }, "3": { d: 2.1, r: 1.75 }, "4": { d: 0.8, r: -3.95 }, "5": { d: 3.6, r: -3.05 }, "6": { d: 3.6, r: 1.45 } }, "4": { "1": { d: 2.25, r: 4 }, "2": { d: 2.25, r: -1.75 }, "3": { d: 0.75, r: 1.5 }, "4": { d: 1.5, r: 2.25 }, "5": { d: 6, r: 2.25 }, "6": { d: 5, r: -0.75 } }, "5": { "1": { d: 3.4, r: -2.5 }, "2": { d: 2.25, r: 2.85 }, "3": { d: 1.9, r: -2.45 }, "4": { d: 0.8, r: 0.35 }, "5": { d: 1.55, r: 2.1 }, "6": { d: 4.5, r: 2.05 } }, "6": { "1": { d: 3.3, r: -0.45 }, "2": { d: 1, r: -1.4 }, "3": { d: 3.45, r: 0.9 }, "4": { d: 0.7, r: -3.9 }, "5": { d: 4.15, r: -3.25 }, "6": { d: 2.05, r: 1.9 } } }, ATK_Z5: { "1": { "1": { d: 2.1, r: 2.15 }, "2": { d: 3.15, r: -0.2 }, "3": { d: 1, r: -0.05 }, "4": { d: 3.75, r: 5 }, "5": { d: 6.5, r: 0 }, "6": { d: 3.8, r: -2.6 } }, "2": { "1": { d: 4.9, r: 1.5 }, "2": { d: 1.1, r: 2.05 }, "3": { d: 2.8, r: -2.65 }, "4": { d: 1.1, r: 0.2 }, "5": { d: 6.4, r: 5.05 }, "6": { d: 5.85, r: 3.15 } }, "3": { "1": { d: 4.2, r: -2.4 }, "2": { d: 3, r: 0.35 }, "3": { d: 2.8, r: 2.05 }, "4": { d: 2.4, r: -5.15 }, "5": { d: 4.6, r: -2.55 }, "6": { d: 5.4, r: 5.2 } }, "4": { "1": { d: 6.5, r: 4.9 }, "2": { d: 3.1, r: -2.95 }, "3": { d: 3, r: 0.25 }, "4": { d: 2.5, r: 2 }, "5": { d: 6.5, r: 0 }, "6": { d: 5.35, r: -1.35 } }, "5": { "1": { d: 4.65, r: -2.35 }, "2": { d: 3.65, r: 4.8 }, "3": { d: 2.9, r: -5.15 }, "4": { d: 3.05, r: 0.4 }, "5": { d: 0.75, r: 1.7 }, "6": { d: 6.4, r: -0.05 } }, "6": { "1": { d: 6.2, r: -0.4 }, "2": { d: 3, r: 0.2 }, "3": { d: 3.65, r: 5.2 }, "4": { d: 4.75, r: -3.55 }, "5": { d: 4.5, r: -2.45 }, "6": { d: 2.2, r: 1.3 } } }, ATK_Z6: { "1": { "1": { d: 2.8, r: 2.3 }, "2": { d: 3.75, r: -5 }, "3": { d: 3, r: 0.25 }, "4": { d: 3.75, r: 5 }, "5": { d: 4.85, r: -2 }, "6": { d: 4.5, r: -2.5 } }, "2": { "1": { d: 4, r: -2.35 }, "2": { d: 1.9, r: 2.15 }, "3": { d: 4.3, r: -3.05 }, "4": { d: 1.05, r: 0.45 }, "5": { d: 6.4, r: 5.05 }, "6": { d: 6.55, r: -0.6 } }, "3": { "1": { d: 5.4, r: 3.35 }, "2": { d: 3, r: 0.35 }, "3": { d: 1, r: 1.9 }, "4": { d: 2.45, r: -1.95 }, "5": { d: 4.65, r: 1.85 }, "6": { d: 5.4, r: 5.2 } }, "4": { "1": { d: 6.5, r: 4.9 }, "2": { d: 5.5, r: -3.5 }, "3": { d: 3, r: 0.25 }, "4": { d: 2.5, r: 1.1 }, "5": { d: 6.5, r: 0 }, "6": { d: 4.5, r: -2.5 } }, "5": { "1": { d: 4.65, r: -2.35 }, "2": { d: 3.65, r: 4.8 }, "3": { d: 4.05, r: -2.55 }, "4": { d: 3.05, r: 0.4 }, "5": { d: 3, r: 2.05 }, "6": { d: 6.4, r: -0.05 } }, "6": { "1": { d: 6.2, r: -0.4 }, "2": { d: 3, r: 0.2 }, "3": { d: 3.65, r: 5.2 }, "4": { d: 3.55, r: -5.2 }, "5": { d: 4.5, r: -2.45 }, "6": { d: 0.65, r: 1.3 } } }, ATTACK: { "1": { "1": { d: 0.6, r: 2.55 }, "2": { d: 2.44, r: 5.24 }, "3": { d: 2.8, r: 0.4 }, "4": { d: 2.7, r: -4.7 }, "5": { d: 5.55, r: -0.3 }, "6": { d: 4.65, r: -2.4 } }, "2": { "1": { d: 5.1, r: -2.25 }, "2": { d: 0.8, r: 2.1 }, "3": { d: 2.6, r: -4.98 }, "4": { d: 2.7, r: 0.25 }, "5": { d: 4.72, r: 4.7 }, "6": { d: 5.95, r: 0.03 } }, "3": { "1": { d: 5.5, r: 0 }, "2": { d: 2.85, r: 0.55 }, "3": { d: 0.7, r: 2.45 }, "4": { d: 2.73, r: -4.91 }, "5": { d: 4.35, r: -2.1 }, "6": { d: 4.57, r: 4.58 } }, "4": { "1": { d: 4.47, r: 4.52 }, "2": { d: 3.64, r: -5.15 }, "3": { d: 2.75, r: 0.2 }, "4": { d: 0.85, r: 2.3 }, "5": { d: 4.9, r: -0.4 }, "6": { d: 4.9, r: -2.1 } }, "5": { "1": { d: 5.25, r: -2.05 }, "2": { d: 2.69, r: 4.75 }, "3": { d: 3.65, r: -3.9 }, "4": { d: 2.85, r: 0.2 }, "5": { d: 0.75, r: 2.05 }, "6": { d: 4.9, r: -0.4 } }, "6": { "1": { d: 4.85, r: -0.12 }, "2": { d: 2.72, r: 0.75 }, "3": { d: 2.59, r: 4.67 }, "4": { d: 3.62, r: -5.15 }, "5": { d: 4.9, r: -2.45 }, "6": { d: 0.9, r: 2.4 } } }, DEFENCE: { "1": { "1": { d: 5, r: 3 }, "2": { d: 0.5, r: 3.3 }, "3": { d: 0.5, r: 0 }, "4": { d: 0.5, r: -2.9 }, "5": { d: 6.8, r: 0.2 }, "6": { d: 5.1, r: -1.95 } }, "2": { "1": { d: 4.85, r: -2.1 }, "2": { d: 0.6, r: 2.65 }, "3": { d: 0.65, r: -3 }, "4": { d: 0.65, r: -0.1 }, "5": { d: 5, r: 3.05 }, "6": { d: 7.25, r: 0.4 } }, "3": { "1": { d: 7.65, r: 0.2 }, "2": { d: 0.5, r: 0.2 }, "3": { d: 0.6, r: 2.65 }, "4": { d: 0.5, r: -2.7 }, "5": { d: 5, r: -2.1 }, "6": { d: 4.85, r: 2.6 } }, "4": { "1": { d: 5, r: 3 }, "2": { d: 0.5, r: -2.5 }, "3": { d: 0.5, r: 0 }, "4": { d: 0.5, r: 2.5 }, "5": { d: 7.55, r: -0.05 }, "6": { d: 5.2, r: -2.2 } }, "5": { "1": { d: 5.3, r: -2 }, "2": { d: 0.6, r: 2.5 }, "3": { d: 0.65, r: -2.85 }, "4": { d: 0.65, r: -0.15 }, "5": { d: 5, r: 2.75 }, "6": { d: 7.15, r: 0.15 } }, "6": { "1": { d: 6.85, r: 0.1 }, "2": { d: 0.45, r: -0.4 }, "3": { d: 0.55, r: 2.45 }, "4": { d: 0.55, r: -3 }, "5": { d: 5.05, r: -2.1 }, "6": { d: 4.8, r: 2.25 } } }, RECEIVE: { "1": { "1": { d: 6.5, r: 3.5 }, "2": { d: 5.85, r: 3 }, "3": { d: 0.4, r: 0.95 }, "4": { d: 1.75, r: -3.95 }, "5": { d: 5.85, r: -3.05 }, "6": { d: 7.2, r: -0.1 } }, "2": { "1": { d: 5.8, r: 3.05 }, "2": { d: 0.75, r: 1.65 }, "3": { d: 5.8, r: -3 }, "4": { d: 2.6, r: -3.95 }, "5": { d: 8.55, r: -1.45 }, "6": { d: 7.15, r: -0.1 } }, "3": { "1": { d: 5.9, r: 3 }, "2": { d: 1.3, r: 1.8 }, "3": { d: 0.6, r: 1.2 }, "4": { d: 5.8, r: -3.05 }, "5": { d: 7.25, r: -0.05 }, "6": { d: 8.45, r: 1.85 } }, "4": { "1": { d: 8.5, r: 4 }, "2": { d: 5.85, r: -3.05 }, "3": { d: 2.05, r: -3.35 }, "4": { d: 1.15, r: -3.65 }, "5": { d: 7.2, r: -0.05 }, "6": { d: 5.85, r: 3.1 } }, "5": { "1": { d: 5.85, r: 3.1 }, "2": { d: 2.4, r: 3.8 }, "3": { d: 5.8, r: -3.05 }, "4": { d: 0.75, r: -3.25 }, "5": { d: 1.7, r: -0.45 }, "6": { d: 7.15, r: 0 } }, "6": { "1": { d: 5.85, r: 3 }, "2": { d: 1.9, r: 3.25 }, "3": { d: 0.55, r: 2.75 }, "4": { d: 5.8, r: -3.05 }, "5": { d: 7.25, r: 0.05 }, "6": { d: 1.1, r: 0.5 } } } }, attackContact: { "1": { "1": { d: 1.8, r: 1.5 }, "2": { d: 0.5, r: 4.2 }, "3": { d: 0.6, r: 0.3 }, "4": { d: 0.55, r: -4.25 }, "5": { d: 2.35, r: -0.35 }, "6": { d: 2.55, r: -0.3 } }, "2": { "1": { d: 2.55, r: -2.35 }, "2": { d: 0.5, r: 1.55 }, "3": { d: 0.6, r: -4.05 }, "4": { d: 0.5, r: 0.2 }, "5": { d: 2.6, r: 4.1 }, "6": { d: 2.75, r: -0.05 } }, "3": { "1": { d: 2.3, r: 0.05 }, "2": { d: 0.65, r: 0.55 }, "3": { d: 0.5, r: 1.6 }, "4": { d: 0.65, r: -4.2 }, "5": { d: 2.4, r: -0.3 }, "6": { d: 2.4, r: 4.2 } }, "4": { "1": { d: 2.35, r: 3.95 }, "2": { d: 0.65, r: -4 }, "3": { d: 0.55, r: 0.2 }, "4": { d: 0.5, r: 1.5 }, "5": { d: 2.7, r: -0.4 }, "6": { d: 2.65, r: -3.8 } }, "5": { "1": { d: 2.5, r: -3.95 }, "2": { d: 0.55, r: 4.25 }, "3": { d: 0.45, r: -3.9 }, "4": { d: 0.65, r: 0.15 }, "5": { d: 1.8, r: 1.7 }, "6": { d: 2.7, r: -0.4 } }, "6": { "1": { d: 2.65, r: -0.15 }, "2": { d: 0.55, r: 0.4 }, "3": { d: 0.55, r: 3.85 }, "4": { d: 0.6, r: -4.1 }, "5": { d: 2.2, r: -3.85 }, "6": { d: 1.8, r: 1.3 } } }, liberoCoords: { DEF_L: { "3": { "5": { d: 6.3, r: -3.1 } }, "5": { "1": { d: 6.4, r: -3.15 } } }, DEF_M: { "1": { "6": { d: 5.6, r: -3.2 } }, "2": { "1": { d: 5.6, r: -3.2 } }, "3": { "5": { d: 5.6, r: -3.2 } }, "4": { "6": { d: 5.6, r: -3.2 } }, "5": { "1": { d: 5.6, r: -3.2 } }, "6": { "5": { d: 5.6, r: -3.2 } } }, DEF_R: { "5": { "1": { d: 5.85, r: -2.85 } } }, SERVE: { "1": { "6": { d: 4.65, r: -2.3 } } }, ATK_Z1: { "3": { "5": { d: 3.65, r: -2.35 } }, "4": { "6": { d: 5.35, r: 3.15 } } }, ATK_Z2: { "1": { "6": { d: 4.45, r: 3.1 } }, "3": { "5": { d: 2.8, r: -2 } }, "5": { "1": { d: 4.55, r: 3.05 } }, "6": { "5": { d: 2.95, r: -2.55 } } }, ATK_Z3: { "1": { "6": { d: 2.85, r: -2.3 } }, "2": { "1": { d: 3.75, r: -3.15 } }, "4": { "6": { d: 4.05, r: -2.25 } }, "5": { "1": { d: 3.75, r: -2.9 } }, "6": { "5": { d: 4.45, r: 3.05 } } }, ATK_Z4: { "1": { "6": { d: 4.05, r: -2.95 } }, "2": { "1": { d: 3.05, r: -2 } }, "5": { "1": { d: 4.05, r: -2.1 } }, "6": { "5": { d: 3.8, r: -3.25 } } }, ATK_Z5: { "1": { "6": { d: 3.95, r: -2.7 } }, "2": { "1": { d: 4.65, r: 1.65 } }, "4": { "6": { d: 5.5, r: -0.9 } } }, ATK_Z6: { "2": { "1": { d: 3.75, r: -2.45 } }, "3": { "5": { d: 4.5, r: 1.8 } }, "5": { "1": { d: 5, r: -1.95 } } }, ATTACK: { "1": { "6": { d: 4.55, r: -2.3 } }, "2": { "1": { d: 5, r: -2.15 } }, "3": { "5": { d: 4.5, r: -2.45 } }, "4": { "6": { d: 4.75, r: -2.2 } }, "5": { "1": { d: 5.2, r: -2.05 } }, "6": { "5": { d: 4.95, r: -2.5 } } }, RECEIVE: { "1": { "6": { d: 7.1, r: -0.15 } }, "2": { "1": { d: 5.9, r: 3 } }, "3": { "5": { d: 7.3, r: -0.1 } }, "4": { "6": { d: 5.85, r: 3 } }, "5": { "1": { d: 5.85, r: 3 } }, "6": { "5": { d: 7.15, r: -0.05 } } } } };
 
+  var params_boss_battle_default = {
+    _comment: "Surcouche de params.json pour l'event Boss Battle (12/2026) : tous les matchs contre Perficere (14 joueurs parfaits). Points PAR SET : 5 gagn\xE9, 3 perdu de 2 points ou moins, 2 \xE0 20 points, 1 \xE0 10 points => \xE9quipe r\xE9guli\xE8re plut\xF4t que coups d'\xE9clat. Fusionn\xE9e par src/event-params.ts. L'event n'a pas de trait propre : d\xE9tection par les raret\xE9s (detectRarities). traitBonuses en points EFFECTIFS (traitWeight 1 ; les traits absents d'ici gardent leur valeur effective de params.json). Valeurs NON MESUR\xC9ES, d\xE9duites des descriptions du jeu (cf. CLAUDE.md, section Boss Battle). uniqueTraits : un seul porteur compte parmi les 7 titulaires. draft.packRarities : raret\xE9 des 15 s\xE9lections (1re de chaque poste Mythic, les autres Legendary : constat de Richard, \xE0 confirmer ; pick libre suppos\xE9 Mythic, \xAB 6 decent starters \xBB = 5 + 1). draft.rarityLevels : niveau moyen de note par raret\xE9, relatif (\xE9cart mesur\xE9 sur 3 000 joueurs de nos captures : Mythic 67, Legendary 51), corrig\xE9 par les joueurs vus pendant le draft.",
+    event: "Boss Battle",
+    detectTraits: [],
+    detectRarities: ["MYTHIC", "LEGENDARY"],
+    traitWeight: 1,
+    uniqueTraits: ["Tenacious", "True Leader"],
+    draft: {
+      packRarities: [
+        "MYTHIC",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "LEGENDARY",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "LEGENDARY",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "MYTHIC"
+      ],
+      rarityLevels: { MYTHIC: 0, LEGENDARY: -16 }
+    },
+    roles: {
+      setter: {
+        traitBonuses: { Overachiever: 2, Tenacious: 6, "True Leader": 5, Marksman: 1.5 }
+      },
+      outsideHitter: {
+        statsWeights: { stamina: 10 },
+        traitBonuses: { Overachiever: 7, Tenacious: 6, "True Leader": 4, Marksman: 4, "Momentum Addict": 0, Loudmouth: 2, Crafty: 2 }
+      },
+      middleBlocker: {
+        statsWeights: { spike: 5, quick: 6, power: 4, attack: 4 },
+        traitBonuses: { Overachiever: 6, Tenacious: 6, "True Leader": 4, Marksman: 4, "Momentum Addict": 0, Loudmouth: 4, Crafty: 2 }
+      },
+      oppositeHitter: {
+        traitBonuses: { Overachiever: 4, Tenacious: 6, "True Leader": 4, Marksman: 5, "Momentum Addict": 0, Loudmouth: 4, Crafty: 2 }
+      },
+      libero: {
+        statsWeights: { stamina: 8 },
+        traitBonuses: { Overachiever: 8, Tenacious: 6, "True Leader": 5, "Last Resort": 12 }
+      }
+    },
+    plan: {
+      compositionTraitBonuses: {
+        setter: { Tenacious: 2, "True Leader": 3 },
+        outsideHitter: { Tenacious: 2, "True Leader": 2 },
+        middleBlocker: { Tenacious: 2, "True Leader": 2 },
+        oppositeHitter: { Tenacious: 2, "True Leader": 2 },
+        libero: { Tenacious: 2, "True Leader": 3 }
+      }
+    }
+  };
+
   var params_epic_ball_default = {
     _comment: "Surcouche de params.json pour l'event Epic Ball (12/2026), fusionn\xE9e par src/event-params.ts quand un joueur porte un trait de detectTraits ou de aliases (noms fran\xE7ais du jeu, 10/12/2026 ; Poison, Silence et Martyr sont identiques) (draft, plan de lineup). traitBonuses en points EFFECTIFS (traitWeight 1 ; les traits normaux de params.json gardent leur valeur effective). Valeurs NON MESUR\xC9ES (d\xE9duites des descriptions du jeu, cf. CLAUDE.md, section Epic Ball), sauf l'ordre des sorts offensifs revu le 21/12/2026 sur la finale FVC-SSI (Poison, Thunder > Blind, Drain > Hex, Doom > Silence, Ice > Burn, Blast). offensiveTraits : un ballon ne porte qu'un effet (si plusieurs se d\xE9clenchent, un seul est tir\xE9 au sort) => sur un m\xEAme joueur, le meilleur compte en entier, les suivants \xD7 offensiveStackFactor. uniqueTraits : un seul compte parmi les 7 titulaires (Empower : plusieurs porteurs n'ajoutent pas d'effet). plan : r\xE9glages du plan de lineup (src/lineup-plan) pour cet event.",
     event: "Epic Ball",
@@ -3738,8 +3796,9 @@ function waLineupBundle() {
     const out = [
       `## ${title2}`,
       "",
-      ...res.event ? [`> **Event ${res.event}** : surcouche de params active (traits de l'event not\xE9s, cf. params.epic-ball.json) ; remplacements d\xE9sign\xE9s \xE0 ${plan.designatedSubs[0]?.band ?? "\u2013"} (un joueur \xE0 0 d'\xE9nergie est perdu, le banc r\xE9cup\xE8re)${plan.designatedSubs[0] && plan.designatedSubs[0].subBackBand === null ? ", sans retour du titulaire (il revient par un remplacement de KO)" : ""}, 2\u1D49 lib\xE9ro \xE0 ${plan.liberoSub?.band ?? "\u2013"} (gratuit : hors des 6 remplacements).`, ""] : [],
-      `| Emplacement | Titulaire (service) | Rempla\xE7ant fatigue (service) \xB7 attente | ${res.event ? "KO / blessure" : "Blessure"} : entre / monte au banc |`,
+      ...res.event && res.event !== "Epic Ball" ? [`> **Event ${res.event}** : surcouche de params active.`, ""] : [],
+      ...res.event === "Epic Ball" ? [`> **Event ${res.event}** : surcouche de params active (traits de l'event not\xE9s, cf. params.epic-ball.json) ; remplacements d\xE9sign\xE9s \xE0 ${plan.designatedSubs[0]?.band ?? "\u2013"} (un joueur \xE0 0 d'\xE9nergie est perdu, le banc r\xE9cup\xE8re)${plan.designatedSubs[0] && plan.designatedSubs[0].subBackBand === null ? ", sans retour du titulaire (il revient par un remplacement de KO)" : ""}, 2\u1D49 lib\xE9ro \xE0 ${plan.liberoSub?.band ?? "\u2013"} (gratuit : hors des 6 remplacements).`, ""] : [],
+      `| Emplacement | Titulaire (service) | Rempla\xE7ant fatigue (service) \xB7 attente | ${res.event === "Epic Ball" ? "KO / blessure" : "Blessure"} : entre / monte au banc |`,
       "|---|---|---|---|"
     ];
     for (const k of ["1", "2", "3", "4", "5", "6", "0"]) {
@@ -3818,9 +3877,31 @@ function waLineupBundle() {
     out.event = overlay.event;
     return out;
   }
-  function detectOverlay(traits, overlays2) {
+  var RARITY = {
+    COMMON: "COMMON",
+    COMMUN: "COMMON",
+    RARE: "RARE",
+    LEGENDARY: "LEGENDARY",
+    LEGENDAIRE: "LEGENDARY",
+    MYTHIC: "MYTHIC",
+    MYTHIQUE: "MYTHIC",
+    SPECIAL: "SPECIAL",
+    EVENT: "EVENT"
+  };
+  function raritiesOf(texts) {
+    return [...texts].map((t) => RARITY[(t ?? "").trim().normalize("NFD").replace(/\p{M}/gu, "").toUpperCase()]).filter(Boolean);
+  }
+  var EVENT_MAX_PLAYERS = 19;
+  var FIRST_PACK = 4;
+  function matchesRarities(o, rarities) {
+    const want = o.detectRarities ?? [];
+    if (!want.length || !rarities.length || rarities.length > EVENT_MAX_PLAYERS) return false;
+    if (!rarities.every((r) => want.includes(r))) return false;
+    return want.every((r) => rarities.includes(r)) || rarities.length <= FIRST_PACK && rarities.every((r) => r === want[0]);
+  }
+  function detectOverlay(traits, overlays2, rarities = []) {
     const seen = new Set([...traits].map((t) => t.trim().toLowerCase()));
-    return overlays2.find((o) => [...o.detectTraits, ...Object.keys(o.aliases ?? {})].some((t) => seen.has(t.toLowerCase()))) ?? null;
+    return overlays2.find((o) => [...o.detectTraits, ...Object.keys(o.aliases ?? {})].some((t) => seen.has(t.toLowerCase()))) ?? overlays2.find((o) => matchesRarities(o, rarities)) ?? null;
   }
   function canonicalTrait(trait, overlay) {
     const t = trait.trim().toLowerCase();
@@ -4090,7 +4171,11 @@ function waLineupBundle() {
   function runPlanJob(e, job, params, overlays2, positions) {
     try {
       const players = e.parseCSVText(job.csv);
-      const overlay = detectOverlay(players.flatMap((p) => p.traits ?? []).concat(job.traits), overlays2);
+      const overlay = detectOverlay(
+        players.flatMap((p) => p.traits ?? []).concat(job.traits),
+        overlays2,
+        job.event ? raritiesOf(players.map((p) => p.rarity)) : []
+      );
       const { res, notes } = computePlan(e, players, withPageTimeLimit(params), overlay, {}, positions);
       return {
         planText: JSON.stringify(res.plan),
@@ -4158,7 +4243,7 @@ function waLineupBundle() {
       try {
         const known = [...e.ALL_TRAITS, ...overlays2.flatMap((o) => o.detectTraits ?? [])];
         r = rosterToCsv(s.roster, s.academy, { knownTraits: known });
-        job = { csv: r.csv, traits: [...s.roster, ...s.academy].flatMap((p) => p.traits ?? []), label: s.label };
+        job = { csv: r.csv, traits: [...s.roster, ...s.academy].flatMap((p) => p.traits ?? []), label: s.label, event: s.key.startsWith("event:") };
       } catch (err) {
         status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
         refresh();
@@ -4303,7 +4388,7 @@ function waLineupBundle() {
     evaluateLineup,
     lineupChemValue
   };
-  var overlays = [params_epic_ball_default];
+  var overlays = [params_boss_battle_default, params_epic_ball_default];
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })

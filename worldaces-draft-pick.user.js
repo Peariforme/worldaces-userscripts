@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         WorldAces – choix du draft
 // @namespace    peariforme.worldaces
-// @version      1.2.0.202612211653
+// @version      1.3.0.202612240615
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
-// @description  Pendant le draft d'un event, affiche le joueur à prendre (score du moteur + chimie attendue, nos params ; surcouche Epic Ball détectée par les traits). Calcul dans la page : aucune requête vers le site, aucun en-tête lu.
+// @description  Pendant le draft d'un event, affiche le joueur à prendre (score du moteur + chimie attendue, nos params ; surcouches Epic Ball et Boss Battle détectées par les traits ou les raretés). Calcul dans la page : aucune requête vers le site, aucun en-tête lu.
 // @match        https://worldaces.site/*
 // @run-at       document-start
 // @inject-into  page
@@ -12,7 +12,7 @@
 // ==/UserScript==
 
 // FICHIER GÉNÉRÉ par src/event-draft/build-userscript.mjs (npm run build:draft) — ne pas modifier à la main.
-// Contient le scorer du moteur public (Worldaces-community/Worldaces-tools), notre params.json et les surcouches d'event (params.epic-ball.json).
+// Contient le scorer du moteur public (Worldaces-community/Worldaces-tools), notre params.json et les surcouches d'event (params.boss-battle.json, params.epic-ball.json).
 
 (() => {
   var __defProp = Object.defineProperty;
@@ -972,6 +972,64 @@
     }
   };
 
+  var params_boss_battle_default = {
+    _comment: "Surcouche de params.json pour l'event Boss Battle (12/2026) : tous les matchs contre Perficere (14 joueurs parfaits). Points PAR SET : 5 gagn\xE9, 3 perdu de 2 points ou moins, 2 \xE0 20 points, 1 \xE0 10 points => \xE9quipe r\xE9guli\xE8re plut\xF4t que coups d'\xE9clat. Fusionn\xE9e par src/event-params.ts. L'event n'a pas de trait propre : d\xE9tection par les raret\xE9s (detectRarities). traitBonuses en points EFFECTIFS (traitWeight 1 ; les traits absents d'ici gardent leur valeur effective de params.json). Valeurs NON MESUR\xC9ES, d\xE9duites des descriptions du jeu (cf. CLAUDE.md, section Boss Battle). uniqueTraits : un seul porteur compte parmi les 7 titulaires. draft.packRarities : raret\xE9 des 15 s\xE9lections (1re de chaque poste Mythic, les autres Legendary : constat de Richard, \xE0 confirmer ; pick libre suppos\xE9 Mythic, \xAB 6 decent starters \xBB = 5 + 1). draft.rarityLevels : niveau moyen de note par raret\xE9, relatif (\xE9cart mesur\xE9 sur 3 000 joueurs de nos captures : Mythic 67, Legendary 51), corrig\xE9 par les joueurs vus pendant le draft.",
+    event: "Boss Battle",
+    detectTraits: [],
+    detectRarities: ["MYTHIC", "LEGENDARY"],
+    traitWeight: 1,
+    uniqueTraits: ["Tenacious", "True Leader"],
+    draft: {
+      packRarities: [
+        "MYTHIC",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "LEGENDARY",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "LEGENDARY",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "MYTHIC",
+        "LEGENDARY",
+        "MYTHIC"
+      ],
+      rarityLevels: { MYTHIC: 0, LEGENDARY: -16 }
+    },
+    roles: {
+      setter: {
+        traitBonuses: { Overachiever: 2, Tenacious: 6, "True Leader": 5, Marksman: 1.5 }
+      },
+      outsideHitter: {
+        statsWeights: { stamina: 10 },
+        traitBonuses: { Overachiever: 7, Tenacious: 6, "True Leader": 4, Marksman: 4, "Momentum Addict": 0, Loudmouth: 2, Crafty: 2 }
+      },
+      middleBlocker: {
+        statsWeights: { spike: 5, quick: 6, power: 4, attack: 4 },
+        traitBonuses: { Overachiever: 6, Tenacious: 6, "True Leader": 4, Marksman: 4, "Momentum Addict": 0, Loudmouth: 4, Crafty: 2 }
+      },
+      oppositeHitter: {
+        traitBonuses: { Overachiever: 4, Tenacious: 6, "True Leader": 4, Marksman: 5, "Momentum Addict": 0, Loudmouth: 4, Crafty: 2 }
+      },
+      libero: {
+        statsWeights: { stamina: 8 },
+        traitBonuses: { Overachiever: 8, Tenacious: 6, "True Leader": 5, "Last Resort": 12 }
+      }
+    },
+    plan: {
+      compositionTraitBonuses: {
+        setter: { Tenacious: 2, "True Leader": 3 },
+        outsideHitter: { Tenacious: 2, "True Leader": 2 },
+        middleBlocker: { Tenacious: 2, "True Leader": 2 },
+        oppositeHitter: { Tenacious: 2, "True Leader": 2 },
+        libero: { Tenacious: 2, "True Leader": 3 }
+      }
+    }
+  };
+
   var params_epic_ball_default = {
     _comment: "Surcouche de params.json pour l'event Epic Ball (12/2026), fusionn\xE9e par src/event-params.ts quand un joueur porte un trait de detectTraits ou de aliases (noms fran\xE7ais du jeu, 10/12/2026 ; Poison, Silence et Martyr sont identiques) (draft, plan de lineup). traitBonuses en points EFFECTIFS (traitWeight 1 ; les traits normaux de params.json gardent leur valeur effective). Valeurs NON MESUR\xC9ES (d\xE9duites des descriptions du jeu, cf. CLAUDE.md, section Epic Ball), sauf l'ordre des sorts offensifs revu le 21/12/2026 sur la finale FVC-SSI (Poison, Thunder > Blind, Drain > Hex, Doom > Silence, Ice > Burn, Blast). offensiveTraits : un ballon ne porte qu'un effet (si plusieurs se d\xE9clenchent, un seul est tir\xE9 au sort) => sur un m\xEAme joueur, le meilleur compte en entier, les suivants \xD7 offensiveStackFactor. uniqueTraits : un seul compte parmi les 7 titulaires (Empower : plusieurs porteurs n'ajoutent pas d'effet). plan : r\xE9glages du plan de lineup (src/lineup-plan) pour cet event.",
     event: "Epic Ball",
@@ -1358,6 +1416,8 @@
   var STARTERS = [1, 2, 2, 1, 1];
   var POLICY_AFFINITY = 1;
   var POLICY_SIGN = 0.5;
+  var MIN_ROLLOUTS = 40;
+  var LEVEL_PRIOR = 4;
   function provisional(team) {
     const out = [];
     for (let r = 0; r < ROLES.length; r++) {
@@ -1366,7 +1426,7 @@
     }
     return out;
   }
-  function policyPick(team, pack, ctx) {
+  function policyPick(team, pack, ctx, overStarter = false) {
     const prov = provisional(team);
     let best = pack[0];
     let bv = -Infinity;
@@ -1374,6 +1434,10 @@
       const e = x.elig[x.role];
       let v = e.score - (1 - POLICY_SIGN) * e.signScore;
       for (const t of prov) v += POLICY_AFFINITY * (ctx.aff[x.sign * 13 + t.sign] + ctx.aff[t.sign * 13 + x.sign]);
+      if (overStarter) {
+        const st = prov.filter((t) => t.role === x.role);
+        if (st.length >= STARTERS[x.role]) v -= Math.min(...st.map((t) => t.elig[t.role].score - t.elig[t.role].signScore));
+      }
       if (v > bv) {
         bv = v;
         best = x;
@@ -1431,29 +1495,43 @@
     const squad = state.squad.map((p, i) => unit(p, inOrder ? DRAFT_ORDER[i] ?? null : null));
     const cands = state.choices.map((p) => unit(p, state.role));
     if (cands.some((c) => c.role < 0)) throw new Error("joueur propos\xE9 sans poste reconnu.");
-    const bases = [...squad, ...cands].filter((u) => u.role >= 0).map((u) => u.elig[u.role].score - u.elig[u.role].signScore);
+    const levels = engine.packs?.rarityLevels ?? {};
+    const seen = [...squad.map((u, i) => ({ u, rarity: state.squad[i].rarity })), ...cands.map((u, i) => ({ u, rarity: state.choices[i].rarity }))].filter(({ u }) => u.role >= 0).map(({ u, rarity }) => ({ rarity, base: u.elig[u.role].score - u.elig[u.role].signScore - (levels[rarity ?? ""] ?? 0) }));
+    const bases = seen.map((x) => x.base);
     const mean = bases.reduce((a, b) => a + b, 0) / bases.length;
     const sd = bases.length >= 4 ? Math.max(2, Math.sqrt(bases.reduce((a, b) => a + (b - mean) ** 2, 0) / (bases.length - 1))) : opt.defaultSpread;
-    const n = future.length ? opt.rollouts : 0;
-    const values = cands.map(() => new Float64Array(Math.max(n, 1)));
+    const levelOf = (rarity) => {
+      if (!rarity || !(rarity in levels)) return 0;
+      const own = seen.filter((x) => x.rarity === rarity);
+      return levels[rarity] + own.reduce((a, x) => a + x.base - mean, 0) / (own.length + LEVEL_PRIOR);
+    };
+    const futureLevels = future.map((_, j) => levelOf(engine.packs?.packRarities[done + 1 + j]));
+    let n = future.length ? opt.rollouts : 0;
+    let values = cands.map(() => new Float64Array(Math.max(n, 1)));
     if (!n) cands.forEach((c, i) => {
       values[i][0] = evalTeam([...squad, c], ctx, true).value;
     });
+    const t0 = Date.now();
     for (let k = 0; k < n; k++) {
+      if (opt.maxMs && k >= MIN_ROLLOUTS && Date.now() - t0 > opt.maxMs) {
+        n = k;
+        values = values.map((v) => v.slice(0, k));
+        break;
+      }
       const rand = rng(opt.seed + k * 7919);
       const normal = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
-      const synth = (r) => {
+      const synth = (r, level) => {
         const sign = Math.floor(rand() * engine.signs.length);
         const signScore = r === 0 ? 0 : engine.signScore(ROLES[r], engine.signs[sign]);
         const elig = ROLES.map(() => null);
-        elig[r] = { score: mean + sd * normal() + signScore, signScore };
+        elig[r] = { score: mean + level + sd * normal() + signScore, signScore };
         return { name: "", sign, role: r, elig };
       };
-      const packs = future.map((role) => role ? [0, 1, 2, 3].map(() => synth(ROLES.indexOf(role))) : ROLES.map((_, r) => synth(r)));
+      const packs = future.map((role, j) => role ? [0, 1, 2, 3].map(() => synth(ROLES.indexOf(role), futureLevels[j])) : ROLES.map((_, r) => synth(r, futureLevels[j])));
       cands.forEach((c, i) => {
         const team2 = [...squad, c];
         packs.forEach((pack, j) => {
-          team2.push(policyPick(team2, pack, ctx));
+          team2.push(policyPick(team2, pack, ctx, !!engine.packs && future[j] === null));
         });
         values[i][k] = evalTeam(team2, ctx, opt.multiRole).value;
       });
@@ -1508,6 +1586,7 @@
     const bench = ev.subs.map((u, slot) => u < 0 ? "" : `${SLOT_LABEL[slot]} ${team[u].name}`).filter(Boolean);
     return {
       ...engine.event ? { event: engine.event } : {},
+      ...engine.packs ? { mixedRarities: true } : {},
       pickNo: done + 1,
       total: state.total,
       role: state.role,
@@ -1536,6 +1615,7 @@
       const role = d.role ? "" : `${ROLE_SHORT[r.role]} \xB7 `;
       out.push(`${i + 1}. ${p.name} \xB7 ${role}${p.sign ?? "sans signe"} \xB7 note ${f1(r.score)} \xB7 ${i ? f1(r.delta) : "choix"}`);
       const bits = [p.traits.join(", ") || "aucun trait"];
+      if (d.mixedRarities && p.rarity) bits.unshift(p.rarity[0] + p.rarity.slice(1).toLowerCase());
       if (d.lineup.length > 1) bits.push(`affinit\xE9s ${sg(r.likes)} / ${sg(r.liked)}`);
       if (typeof p.stats.stamina === "number") bits.push(`stamina ${p.stats.stamina}`);
       out.push(`   ${bits.join(" \xB7 ")}`);
@@ -1579,9 +1659,31 @@
     out.event = overlay.event;
     return out;
   }
-  function detectOverlay(traits, overlays) {
+  var RARITY = {
+    COMMON: "COMMON",
+    COMMUN: "COMMON",
+    RARE: "RARE",
+    LEGENDARY: "LEGENDARY",
+    LEGENDAIRE: "LEGENDARY",
+    MYTHIC: "MYTHIC",
+    MYTHIQUE: "MYTHIC",
+    SPECIAL: "SPECIAL",
+    EVENT: "EVENT"
+  };
+  function raritiesOf(texts) {
+    return [...texts].map((t) => RARITY[(t ?? "").trim().normalize("NFD").replace(/\p{M}/gu, "").toUpperCase()]).filter(Boolean);
+  }
+  var EVENT_MAX_PLAYERS = 19;
+  var FIRST_PACK = 4;
+  function matchesRarities(o, rarities) {
+    const want = o.detectRarities ?? [];
+    if (!want.length || !rarities.length || rarities.length > EVENT_MAX_PLAYERS) return false;
+    if (!rarities.every((r) => want.includes(r))) return false;
+    return want.every((r) => rarities.includes(r)) || rarities.length <= FIRST_PACK && rarities.every((r) => r === want[0]);
+  }
+  function detectOverlay(traits, overlays, rarities = []) {
     const seen = new Set([...traits].map((t) => t.trim().toLowerCase()));
-    return overlays.find((o) => [...o.detectTraits, ...Object.keys(o.aliases ?? {})].some((t) => seen.has(t.toLowerCase()))) ?? null;
+    return overlays.find((o) => [...o.detectTraits, ...Object.keys(o.aliases ?? {})].some((t) => seen.has(t.toLowerCase()))) ?? overlays.find((o) => matchesRarities(o, rarities)) ?? null;
   }
   function canonicalTrait(trait, overlay) {
     const t = trait.trim().toLowerCase();
@@ -1656,16 +1758,18 @@
       activation: m.SIGN_ACTIVATION_THRESHOLD,
       synergy: m.SETTER_SYNERGY_THRESHOLD,
       knownTraits: [...m.ALL_TRAITS, ...overlay?.detectTraits ?? [], ...Object.keys(overlay?.aliases ?? {})],
-      ...overlay ? { event: overlay.event, uniqueTraits: overlay.uniqueTraits ?? [], traitValue } : {}
+      ...overlay ? { event: overlay.event, uniqueTraits: overlay.uniqueTraits ?? [], traitValue, ...overlay.draft ? { packs: overlay.draft } : {} } : {}
     };
   }
 
   var DRAFT = /^https:\/\/api\.worldaces\.site\/events\/[^/]+\/draft/;
   var PAGE = /^\/events\//;
+  var MAX_MS = 6e3;
   function start(mods, params, overlays = []) {
     const engines = /* @__PURE__ */ new Map();
     const engineFor = (state) => {
-      const o = detectOverlay([...state.choices, ...state.squad].flatMap((p) => p.traits), overlays);
+      const all = [...state.choices, ...state.squad];
+      const o = detectOverlay(all.flatMap((p) => p.traits), overlays, raritiesOf(all.map((p) => p.rarity)));
       const k = o?.event ?? "";
       if (!engines.has(k)) engines.set(k, makeEngine(mods, params, o));
       return engines.get(k);
@@ -1693,7 +1797,7 @@
         if (body !== lastBody) return;
         try {
           const state = parseDraft(body);
-          decision = decide(state, engineFor(state));
+          decision = decide(state, engineFor(state), { maxMs: MAX_MS });
         } catch (e) {
           message = e instanceof Error ? e.message : String(e);
         }
@@ -1778,5 +1882,5 @@
     document.addEventListener("DOMContentLoaded", refresh);
   }
 
-  start({ ...config_exports, scorePlayer }, params_default, [params_epic_ball_default]);
+  start({ ...config_exports, scorePlayer }, params_default, [params_boss_battle_default, params_epic_ball_default]);
 })();
