@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.1.0.202612261459
+// @version      1.2.0.202612261544
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -15,7 +15,7 @@
 // FICHIER GÉNÉRÉ par src/lineup-plan/build-userscript.mjs (npm run build:lineup) — ne pas modifier à la main.
 // Contient le moteur public (Worldaces-community/Worldaces-tools : lecture de l'effectif, lineup 5-1, chimie),
 // notre params.json, le modèle de placements, les surcouches d'event (params.boss-battle.json, params.epic-ball.json)
-// et worldaces-lineup-apply 1.12.0 (à désactiver s'il est aussi installé seul).
+// et worldaces-lineup-apply 1.13.0 (à désactiver s'il est aussi installé seul).
 
 // ---- Partie « calcul » (src/lineup-plan/page.ts + moteur public) ----
 function waLineupBundle() {
@@ -4099,105 +4099,9 @@ function waLineupBundle() {
     return trait;
   }
 
-  var ROLE_TO_GAME = {
-    "Setter": "SETTER",
-    "Outside Hitter": "OUTSIDE_HITTER",
-    "Middle Blocker": "MIDDLE_BLOCKER",
-    "Opposite Hitter": "OPPOSITE_HITTER",
-    "Libero": "LIBERO"
-  };
-  var SUB_PAIRS = [["Front Outside Hitter", "Back Outside Hitter"], ["Front Middle Blocker", "Back Middle Blocker"]];
-  var VIGOROUS_STAMINA = 10;
-  function endurance(p) {
-    return (Number(p.STAMINA) || 0) + ((p.traits ?? []).some((t) => /^vigorous$/i.test(t)) ? VIGOROUS_STAMINA : 0);
-  }
-  function shouldSwapSubs(a, b) {
-    if (a.endurance === b.endurance) return false;
-    const [weak, strong] = a.endurance < b.endurance ? [a, b] : [b, a];
-    return (strong.subScore ?? -Infinity) > (weak.subScore ?? -Infinity);
-  }
-  function toPlanPlayer(sp) {
-    const p = sp.player;
-    return {
-      name: p.fullName,
-      roles: p.roles.map((r) => ROLE_TO_GAME[r] ?? r.toUpperCase().replace(/ /g, "_")),
-      traits: [...p.traits ?? []],
-      attack: Number(p.ATTACK) || 0,
-      serve: Number(p.SERVE) || 0,
-      setting: Number(p.SETTING) || 0,
-      ...typeof sp.score === "number" ? { score: Math.round(sp.score * 10) / 10 } : {},
-      block: Number(p.BLOCK) || 0,
-      backAttack: Number(p["back attack"]) || 0,
-      quick: Number(p.quick) || 0,
-      power: Number(p.power) || 0,
-      ...p.attack !== void 0 && p.attack !== "" ? { attackSkill: Number(p.attack) || 0 } : {},
-      ...p.focus !== void 0 && p.focus !== "" ? { focus: Number(p.focus) || 0 } : {}
-    };
-  }
-  function computePlan(e, players, paramsJson, overlay, options = {}, positions) {
-    const notes = [];
-    const merged = overlay ? mergeEventParams(paramsJson, overlay) : structuredClone(paramsJson);
-    const comp = overlay?.plan?.compositionTraitBonuses ?? {};
-    for (const [role, bonuses] of Object.entries(comp)) {
-      const r = merged.roles?.[role];
-      if (r) r.traitBonuses = { ...r.traitBonuses ?? {}, ...bonuses };
-    }
-    if (Object.keys(comp).length) notes.push(`bonus de traits propres \xE0 la composition : ${JSON.stringify(comp)}.`);
-    const prm = e.parseParams(JSON.stringify(merged));
-    if (overlay) notes.push(`event ${overlay.event} : surcouche de params appliqu\xE9e.`);
-    if (overlay?.aliases) for (const p of players) p.traits = (p.traits ?? []).map((t) => canonicalTrait(t, overlay));
-    const eventOpt = overlay ? {
-      ...overlay.plan,
-      attackTraitBonus: { ...DEFAULT_OPTIONS.attackTraitBonus, ...overlay.plan?.attackTraitBonus ?? {} },
-      event: overlay.event
-    } : {};
-    const avail = e.analyzeAvailability(players, prm);
-    const lb = new e.LineupBuilder(e.rankAll(avail.pool, prm));
-    const { lineup } = lb.buildFiveOneLineup();
-    const subSlots = e.LineupBuilder.getFiveOneSubSlots();
-    const subs = lb.getSubstitutes(lineup, subSlots);
-    for (const [a, b] of SUB_PAIRS) {
-      const ia = subSlots.findIndex((sl) => sl.replacesSlot === a);
-      const ib = subSlots.findIndex((sl) => sl.replacesSlot === b);
-      const sa = lineup[a], sb = lineup[b];
-      if (ia < 0 || ib < 0 || !sa || !sb) continue;
-      if (shouldSwapSubs(
-        { endurance: endurance(sa.player), subScore: subs[ia].sub?.score ?? null },
-        { endurance: endurance(sb.player), subScore: subs[ib].sub?.score ?? null }
-      )) {
-        [subs[ia], subs[ib]] = [{ ...subs[ia], sub: subs[ib].sub }, { ...subs[ib], sub: subs[ia].sub }];
-        notes.push(`rempla\xE7ants \xE9chang\xE9s entre ${sa.player.fullName} et ${sb.player.fullName} : le meilleur va \xE0 celui qui fatigue le plus vite.`);
-      }
-    }
-    const ev = e.evaluateLineup(lineup);
-    const base = e.lineupChemValue(lineup);
-    const input = { starters: {}, subs: {}, reserves: {}, connected: {}, others: [] };
-    const used = /* @__PURE__ */ new Set();
-    for (const s of ENGINE_SLOTS) {
-      const st = lineup[s];
-      input.starters[s] = st ? toPlanPlayer(st) : null;
-      input.connected[s] = ev.connected.get(s) ?? null;
-      if (st) used.add(st.player.fullName);
-    }
-    for (const [j, x] of subs.entries()) {
-      const slot = subSlots[j].replacesSlot;
-      const st = lineup[slot];
-      if (x.sub) {
-        used.add(x.sub.player.fullName);
-        const swapped = { ...lineup, [slot]: x.sub };
-        const swapValue = st ? x.sub.score - st.score + (e.lineupChemValue(swapped) - base) : 0;
-        input.subs[slot] = { ...toPlanPlayer(x.sub), swapValue: Math.round(swapValue * 10) / 10 };
-      } else input.subs[slot] = null;
-      if (x.reserve) used.add(x.reserve.player.fullName);
-      input.reserves[slot] = x.reserve ? toPlanPlayer(x.reserve) : null;
-    }
-    for (const p of avail.pool) {
-      if (!used.has(p.fullName)) input.others.push(toPlanPlayer({ player: p }));
-    }
-    if (positions) input.positions = positions;
-    const res = buildPlan(input, { ...DEFAULT_OPTIONS, ...eventOpt, ...options });
-    return { res, notes };
-  }
+  var gameCode = (s) => String(s).trim().toUpperCase().replace(/[\s'-]+/g, "_");
+  var WISHLIST_EXCLUDED_TRAITS = ["Meteor Serve", "Float Serve", "Hunter", "True Leader", "Tenacious", "Overachiever", "Crafty"];
+  var EXCLUDED_CODES = new Set(WISHLIST_EXCLUDED_TRAITS.map((t) => gameCode(t)));
 
   var ROLE = {
     SETTER: "Setter",
@@ -4326,9 +4230,205 @@ function waLineupBundle() {
     return { csv: rows.join("\n") + "\n", count: rows.length - 1, injured };
   }
 
+  var ASSUMPTIONS = {
+    /** Durée d'une saison (un an d'âge) : millésime des recrues 24 le 25/11, 28 le 22/12. */
+    seasonDays: 7,
+    /** Pièces par recrue : une seule observation directe (10 recrues, 1 010 → 75 pièces). */
+    pullCost: 100,
+    /** Recrues par Mythic : compteurs observés, 4 Mythic au moins en 195 recrues. */
+    pullsPerMythic: 45,
+    /** Points de sous-stats gagnés par saison par un joueur qui joue (PEA, CHO : 14 à 25). */
+    growthPerSeason: 20,
+    /** Somme des 18 sous-stats que 95 % des joueurs de la rareté ne dépassent pas (Special : maximum vu). */
+    ceiling: { COMMON: 900, RARE: 1100, LEGENDARY: 1300, MYTHIC: 1462, SPECIAL: 1745 },
+    /** Âge à partir duquel on ne compte plus sur un joueur (déclin vu dès 27 ans, presque tous à 34). */
+    lastAge: 32,
+    /** Total investi pour chaque rareté de membre du staff, lu dans les captures. */
+    staff: { coach: { MYTHIC: 105e3, SPECIAL: 305e3 }, scout: { MYTHIC: 58e3, SPECIAL: 138e3 } }
+  };
+
+  var TRAINING_GAIN_WEIGHT = 3;
+  var DONE_MALUS = 60;
+  var SUB = [
+    "setting",
+    "serve",
+    "spike",
+    "quick",
+    "power",
+    "awareness",
+    "attack",
+    "back attack",
+    "reception",
+    "overhand",
+    "bump",
+    "block",
+    "read block",
+    "commit block",
+    "focus",
+    "defense",
+    "stamina",
+    "reflex"
+  ];
+  var MAIN = ["ATTACK", "SETTING", "RECEPTION", "SERVE", "BLOCK", "STAMINA"];
+  function trainingRoom(p, a = ASSUMPTIONS) {
+    if (p.progress && p.progress !== "Improving") return 0;
+    const seasons = a.lastAge - (Number(p.age) || 0);
+    if (seasons <= 0) return 0;
+    const total = SUB.reduce((s, k) => s + (Number(p[k]) || 0), 0);
+    const ceiling = a.ceiling[String(p.rarity ?? "").toUpperCase()] ?? total;
+    return Math.max(0, Math.min(ceiling - total, seasons * a.growthPerSeason));
+  }
+  function atPotential(p) {
+    const each = trainingRoom(p) / SUB.length;
+    const out = Object.assign(Object.create(Object.getPrototypeOf(p)), p);
+    for (const k of [...SUB, ...MAIN]) if (Number(p[k]) > 0) out[k] = Math.min(99, Number(p[k]) + each);
+    return out;
+  }
+  function trainingRankings(rankAll2, pool, prm) {
+    const today = rankAll2(pool, prm);
+    const later = rankAll2(pool.map(atPotential), prm);
+    const out = {};
+    for (const role of Object.keys(today)) {
+      const potential = new Map(later[role].map((s) => [s.player.fullName, s.score]));
+      out[role] = today[role].map((s) => {
+        const gain = Math.max(0, (potential.get(s.player.fullName) ?? s.score) - s.score);
+        return { ...s, score: s.score + (trainingRoom(s.player) > 0 ? TRAINING_GAIN_WEIGHT * gain : -DONE_MALUS) };
+      }).sort((a, b) => b.score - a.score);
+    }
+    return out;
+  }
+  var fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  function leaveOut(players, names) {
+    const out = /* @__PURE__ */ new Set();
+    const unknown = [];
+    for (const q of names.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean)) {
+      const hits = players.filter((p) => {
+        const n = fold(p.fullName);
+        return n === fold(q) || n.endsWith(" " + fold(q));
+      });
+      if (!hits.length) unknown.push(q);
+      for (const p of hits) out.add(p.fullName);
+    }
+    return { kept: players.filter((p) => !out.has(p.fullName)), out: [...out], unknown };
+  }
+
+  var ROLE_TO_GAME = {
+    "Setter": "SETTER",
+    "Outside Hitter": "OUTSIDE_HITTER",
+    "Middle Blocker": "MIDDLE_BLOCKER",
+    "Opposite Hitter": "OPPOSITE_HITTER",
+    "Libero": "LIBERO"
+  };
+  var SUB_PAIRS = [["Front Outside Hitter", "Back Outside Hitter"], ["Front Middle Blocker", "Back Middle Blocker"]];
+  var VIGOROUS_STAMINA = 10;
+  function endurance(p) {
+    return (Number(p.STAMINA) || 0) + ((p.traits ?? []).some((t) => /^vigorous$/i.test(t)) ? VIGOROUS_STAMINA : 0);
+  }
+  function shouldSwapSubs(a, b) {
+    if (a.endurance === b.endurance) return false;
+    const [weak, strong] = a.endurance < b.endurance ? [a, b] : [b, a];
+    return (strong.subScore ?? -Infinity) > (weak.subScore ?? -Infinity);
+  }
+  function toPlanPlayer(sp) {
+    const p = sp.player;
+    return {
+      name: p.fullName,
+      roles: p.roles.map((r) => ROLE_TO_GAME[r] ?? r.toUpperCase().replace(/ /g, "_")),
+      traits: [...p.traits ?? []],
+      attack: Number(p.ATTACK) || 0,
+      serve: Number(p.SERVE) || 0,
+      setting: Number(p.SETTING) || 0,
+      ...typeof sp.score === "number" ? { score: Math.round(sp.score * 10) / 10 } : {},
+      block: Number(p.BLOCK) || 0,
+      backAttack: Number(p["back attack"]) || 0,
+      quick: Number(p.quick) || 0,
+      power: Number(p.power) || 0,
+      ...p.attack !== void 0 && p.attack !== "" ? { attackSkill: Number(p.attack) || 0 } : {},
+      ...p.focus !== void 0 && p.focus !== "" ? { focus: Number(p.focus) || 0 } : {}
+    };
+  }
+  function computePlan(e, players, paramsJson, overlay, options = {}, positions, mode = "best") {
+    const notes = [];
+    const merged = overlay ? mergeEventParams(paramsJson, overlay) : structuredClone(paramsJson);
+    const comp = overlay?.plan?.compositionTraitBonuses ?? {};
+    for (const [role, bonuses] of Object.entries(comp)) {
+      const r = merged.roles?.[role];
+      if (r) r.traitBonuses = { ...r.traitBonuses ?? {}, ...bonuses };
+    }
+    if (Object.keys(comp).length) notes.push(`bonus de traits propres \xE0 la composition : ${JSON.stringify(comp)}.`);
+    const prm = e.parseParams(JSON.stringify(merged));
+    if (overlay) notes.push(`event ${overlay.event} : surcouche de params appliqu\xE9e.`);
+    if (overlay?.aliases) for (const p of players) p.traits = (p.traits ?? []).map((t) => canonicalTrait(t, overlay));
+    const eventOpt = overlay ? {
+      ...overlay.plan,
+      attackTraitBonus: { ...DEFAULT_OPTIONS.attackTraitBonus, ...overlay.plan?.attackTraitBonus ?? {} },
+      event: overlay.event
+    } : {};
+    const training = mode === "training";
+    const pool = training ? players.filter((p) => p.position !== "Academy") : e.analyzeAvailability(players, prm).pool;
+    const today = e.rankAll(pool, prm);
+    const lb = new e.LineupBuilder(training ? trainingRankings(e.rankAll, pool, prm) : today);
+    const { lineup } = lb.buildFiveOneLineup();
+    const subSlots = e.LineupBuilder.getFiveOneSubSlots();
+    const subs = lb.getSubstitutes(lineup, subSlots);
+    if (training) {
+      const real = (sp, role) => sp ? today[role].find((x) => x.player.fullName === sp.player.fullName) ?? sp : sp;
+      for (const [j, d] of subSlots.entries()) {
+        lineup[d.replacesSlot] = real(lineup[d.replacesSlot], d.role);
+        subs[j] = { ...subs[j], sub: real(subs[j].sub, d.role), reserve: real(subs[j].reserve, d.role) };
+      }
+      notes.push("entra\xEEnement : titulaires choisis pour leur marge de progression (points de stats encore \xE0 gagner, estim\xE9s) : " + ENGINE_SLOTS.filter((s) => lineup[s]).map((s) => `${lineup[s].player.fullName} ${Math.round(trainingRoom(lineup[s].player))}`).join(", ") + ".");
+    }
+    for (const [a, b] of SUB_PAIRS) {
+      const ia = subSlots.findIndex((sl) => sl.replacesSlot === a);
+      const ib = subSlots.findIndex((sl) => sl.replacesSlot === b);
+      const sa = lineup[a], sb = lineup[b];
+      if (ia < 0 || ib < 0 || !sa || !sb) continue;
+      if (shouldSwapSubs(
+        { endurance: endurance(sa.player), subScore: subs[ia].sub?.score ?? null },
+        { endurance: endurance(sb.player), subScore: subs[ib].sub?.score ?? null }
+      )) {
+        [subs[ia], subs[ib]] = [{ ...subs[ia], sub: subs[ib].sub }, { ...subs[ib], sub: subs[ia].sub }];
+        notes.push(`rempla\xE7ants \xE9chang\xE9s entre ${sa.player.fullName} et ${sb.player.fullName} : le meilleur va \xE0 celui qui fatigue le plus vite.`);
+      }
+    }
+    const ev = e.evaluateLineup(lineup);
+    const base = e.lineupChemValue(lineup);
+    const input = { starters: {}, subs: {}, reserves: {}, connected: {}, others: [] };
+    const used = /* @__PURE__ */ new Set();
+    for (const s of ENGINE_SLOTS) {
+      const st = lineup[s];
+      input.starters[s] = st ? toPlanPlayer(st) : null;
+      input.connected[s] = ev.connected.get(s) ?? null;
+      if (st) used.add(st.player.fullName);
+    }
+    for (const [j, x] of subs.entries()) {
+      const slot = subSlots[j].replacesSlot;
+      const st = lineup[slot];
+      if (x.sub) {
+        used.add(x.sub.player.fullName);
+        const swapped = { ...lineup, [slot]: x.sub };
+        const swapValue = st ? x.sub.score - st.score + (e.lineupChemValue(swapped) - base) : 0;
+        input.subs[slot] = { ...toPlanPlayer(x.sub), swapValue: Math.round(swapValue * 10) / 10 };
+      } else input.subs[slot] = null;
+      if (x.reserve) used.add(x.reserve.player.fullName);
+      input.reserves[slot] = x.reserve ? toPlanPlayer(x.reserve) : null;
+    }
+    for (const p of pool) {
+      if (!used.has(p.fullName)) input.others.push(toPlanPlayer({ player: p }));
+    }
+    if (positions) input.positions = positions;
+    const res = buildPlan(input, { ...DEFAULT_OPTIONS, ...eventOpt, ...options });
+    return { res, notes };
+  }
+
   var API = "https://api.worldaces.site";
   var PAGE = /^\/(events\/lineup|team\/manage\/formation|wnl\/manage\/lineup\/formation)/;
   var FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
+  function lineupIds(tactics) {
+    const l = tactics?.lineup ?? {};
+    return [...["0", "1", "2", "3", "4", "5", "6"].map((k) => l[k]), ...Array.isArray(l.bench) ? l.bench : [], tactics?.secondLibero].filter((x) => typeof x === "string");
+  }
   function findSquads(data, path) {
     const out = [];
     const at = Date.now();
@@ -4348,7 +4448,18 @@ function waLineupBundle() {
       }
       if (Array.isArray(v.roster) && v.tactics && typeof v.tactics === "object") {
         const roster = v.roster.filter(isRosterPlayer);
-        if (roster.length >= 7) out.push({ key: "team:" + (v.id ?? v.name), label: String(v.name ?? "\xE9quipe"), roster, academy, at });
+        if (roster.length >= 7) out.push({
+          key: "team:" + (v.id ?? v.name),
+          label: String(v.name ?? "\xE9quipe"),
+          roster,
+          academy,
+          at,
+          ...typeof v.id === "string" ? { team: {
+            id: v.id,
+            club: !!data?.scout,
+            used: new Set([v.tactics, ...(data?.lineupPresets ?? []).map((p) => p?.config)].flatMap(lineupIds))
+          } } : {}
+        });
         return;
       }
       for (const k of Object.keys(v)) {
@@ -4360,23 +4471,32 @@ function waLineupBundle() {
   }
   function runPlanJob(e, job, params, overlays2, positions) {
     try {
-      const players = e.parseCSVText(job.csv);
+      const { kept: players, out, unknown } = leaveOut(e.parseCSVText(job.csv), job.out ?? "");
       const overlay = detectOverlay(
-        players.flatMap((p) => p.traits ?? []).concat(job.traits),
+        players.flatMap((p2) => p2.traits ?? []).concat(job.traits),
         overlays2,
-        job.event ? raritiesOf(players.map((p) => p.rarity)) : []
+        job.event ? raritiesOf(players.map((p2) => p2.rarity)) : []
       );
-      const { res, notes } = computePlan(e, players, withPageTimeLimit(params), overlay, {}, positions);
+      const { res, notes } = computePlan(e, players, withPageTimeLimit(params), overlay, {}, positions, job.mode);
+      if (out.length) notes.push("laiss\xE9s de c\xF4t\xE9 : " + out.join(", ") + ".");
+      if (unknown.length) notes.push("\u26A0\uFE0F joueurs \xE0 laisser de c\xF4t\xE9 introuvables : " + unknown.join(", ") + ".");
+      const p = res.plan;
       return {
         planText: JSON.stringify(res.plan),
-        markdown: planMarkdown(res, "Plan de lineup \u2014 " + job.label),
+        markdown: planMarkdown(res, (job.mode === "training" ? "Plan d'entra\xEEnement \u2014 " : "Plan de lineup \u2014 ") + job.label),
         notes,
-        lineup: res.plan.lineup,
+        lineup: p.lineup,
+        squad: [...Object.values(p.lineup), ...p.bench, ...p.secondLibero ? [p.secondLibero] : []],
         ...overlay ? { event: overlay.event } : {}
       };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
+  }
+  function youngNote(s, squad) {
+    if (!s.team?.club) return [];
+    const young = s.roster.filter((p) => (p.age ?? 99) <= 20 && squad.includes(fullName(p)) && !s.team?.used.has(p.id ?? ""));
+    return young.length ? ["\u26A0\uFE0F 20 ans ou moins et dans aucun de tes presets actuels : " + young.map((p) => `${fullName(p)} (${p.age})`).join(", ") + ". S'ils n'ont jamais jou\xE9, une lineup leur ferme l'Academy : \xE9carte ceux que tu veux y envoyer."] : [];
   }
   function workerMain(e, params, overlays2 = [], positions) {
     const g = globalThis;
@@ -4396,6 +4516,17 @@ function waLineupBundle() {
     let report = "";
     let csv = "";
     let open = false;
+    const OUT = "wa-training-out";
+    let outs = {};
+    const KEEP = "wa-lineup-report";
+    try {
+      ({ status, report, csv } = { status, report, csv, ...JSON.parse(sessionStorage.getItem(KEEP) ?? "{}") });
+    } catch {
+    }
+    try {
+      outs = JSON.parse(localStorage.getItem(OUT) ?? "{}") ?? {};
+    } catch {
+    }
     function onResponse(url, get) {
       if (typeof url !== "string" || url.indexOf(API) !== 0) return;
       const path = url.slice(API.length).split("?")[0];
@@ -4424,67 +4555,94 @@ function waLineupBundle() {
         return t;
       });
     };
-    function compute(s) {
+    function run(s, mode) {
       const t0 = Date.now();
-      status = "Calcul du plan pour " + s.label + "\u2026 (la page reste utilisable)";
-      refresh();
-      let r;
-      let job;
-      try {
-        const known = [...e.ALL_TRAITS, ...overlays2.flatMap((o) => o.detectTraits ?? [])];
-        r = rosterToCsv(s.roster, s.academy, { knownTraits: known });
-        job = { csv: r.csv, traits: [...s.roster, ...s.academy].flatMap((p) => p.traits ?? []), label: s.label, event: s.key.startsWith("event:") };
-      } catch (err) {
-        status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
-        refresh();
-        return;
-      }
-      csv = r.csv;
-      const finish = (out, where) => {
-        if ("error" in out) {
-          status = "\u2717 Calcul impossible : " + out.error;
-          dock?.toast(status);
-        } else {
-          const lines = [
+      const training = mode === "training";
+      const known = [...e.ALL_TRAITS, ...overlays2.flatMap((o) => o.detectTraits ?? [])];
+      const r = rosterToCsv(s.roster, s.academy, { knownTraits: known });
+      const job = {
+        csv: r.csv,
+        traits: [...s.roster, ...s.academy].flatMap((p) => p.traits ?? []),
+        label: s.label,
+        event: s.key.startsWith("event:"),
+        mode,
+        out: training ? outs[s.key] : ""
+      };
+      return new Promise((ok) => {
+        const finish = (out, where) => ok({
+          out,
+          csv: r.csv,
+          injured: r.injured.length,
+          lines: "error" in out ? [] : [
             `${r.count} joueurs lus (${s.label})` + (r.injured.length ? ` ; bless\xE9s \xE9cart\xE9s : ${r.injured.map((x) => `${x.name} (jusqu'\xE0 ${new Date(x.until).toLocaleString()})`).join(", ")}` : ""),
             ...out.notes,
+            ...training ? youngNote(s, out.squad) : [],
             `calcul en ${((Date.now() - t0) / 1e3).toFixed(1)} s ${where} (recherche de la chimie limit\xE9e \xE0 ${PAGE_SYNERGY_LIMIT_SEC} s).`
-          ];
-          report = lines.join("\n") + "\n\n" + out.markdown;
-          status = "\u2713 Plan calcul\xE9 : " + ["1", "2", "3", "4", "5", "6", "0"].map((k) => (out.lineup[k] ?? "?").split(" ").slice(-1)[0]).join(", ") + (out.event ? " \xB7 event " + out.event : "") + (r.injured.length ? " \xB7 " + r.injured.length + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB.";
-          window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: out.planText }));
+          ]
+        });
+        const inPage = () => {
+          setTimeout(() => finish(runPlanJob(e, job, params, overlays2, positions), "dans la page"), 30);
+        };
+        let w = null;
+        try {
+          w = makeWorker ? makeWorker() : null;
+        } catch {
+          w = null;
+        }
+        if (!w) {
+          inPage();
+          return;
+        }
+        let done = false;
+        w.onmessage = (ev) => {
+          done = true;
+          w.terminate();
+          finish(ev.data, "en arri\xE8re-plan");
+        };
+        w.onerror = (ev) => {
+          ev.preventDefault?.();
+          if (done) return;
+          done = true;
+          w.terminate();
+          inPage();
+        };
+        w.postMessage(job);
+      });
+    }
+    const seven = (l) => ["1", "2", "3", "4", "5", "6", "0"].map((k) => (l[k] ?? "?").split(" ").slice(-1)[0]).join(", ");
+    const failed = (err) => {
+      status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
+      dock?.toast(status);
+      refresh();
+    };
+    function compute(s) {
+      status = "Calcul du plan pour " + s.label + "\u2026 (la page reste utilisable)";
+      refresh();
+      Promise.resolve().then(() => run(s, "best")).then(({ out, lines, csv: c, injured }) => {
+        if ("error" in out) throw new Error(out.error);
+        csv = c;
+        report = lines.join("\n") + "\n\n" + out.markdown;
+        status = "\u2713 Plan calcul\xE9 : " + seven(out.lineup) + (out.event ? " \xB7 event " + out.event : "") + (injured ? " \xB7 " + injured + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB.";
+        window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: out.planText }));
+        refresh();
+      }).catch(failed);
+    }
+    function updatePresets(s) {
+      status = "Calcul de \xAB Base \xBB et \xAB Entra\xEEnement \xBB pour " + s.label + "\u2026 (la page reste utilisable, elle se rechargera \xE0 la fin)";
+      refresh();
+      Promise.resolve().then(() => Promise.all([run(s, "best"), run(s, "training")])).then(([b, t]) => {
+        if ("error" in b.out) throw new Error(b.out.error);
+        if ("error" in t.out) throw new Error(t.out.error);
+        csv = b.csv;
+        report = [b, t].map((x) => x.lines.join("\n") + "\n\n" + x.out.markdown).join("\n\n---\n\n");
+        status = ["Base : " + seven(b.out.lineup), "Entra\xEEnement : " + seven(t.out.lineup), ...youngNote(s, t.out.squad)].join("\n");
+        try {
+          sessionStorage.setItem(KEEP, JSON.stringify({ status, report, csv }));
+        } catch {
         }
         refresh();
-      };
-      const inPage = (why) => {
-        status = "Calcul du plan pour " + s.label + "\u2026 (dans la page : " + why + ")";
-        refresh();
-        setTimeout(() => finish(runPlanJob(e, job, params, overlays2, positions), "dans la page"), 30);
-      };
-      let w = null;
-      try {
-        w = makeWorker ? makeWorker() : null;
-      } catch {
-        w = null;
-      }
-      if (!w) {
-        inPage("worker indisponible");
-        return;
-      }
-      let done = false;
-      w.onmessage = (ev) => {
-        done = true;
-        w.terminate();
-        finish(ev.data, "en arri\xE8re-plan");
-      };
-      w.onerror = (ev) => {
-        ev.preventDefault?.();
-        if (done) return;
-        done = true;
-        w.terminate();
-        inPage("worker refus\xE9");
-      };
-      w.postMessage(job);
+        window.dispatchEvent(new CustomEvent("wa-update-presets", { detail: { teamId: s.team.id, plans: { base: b.out.planText, training: t.out.planText } } }));
+      }).catch(failed);
     }
     function copy(t, b) {
       const done = () => {
@@ -4556,11 +4714,40 @@ function waLineupBundle() {
       const list = [...squads.values()].sort((a, b) => b.at - a.at);
       info.textContent = (list.length ? "" : "Effectif pas encore charg\xE9 (recharge la page si besoin).") + (status ? (list.length ? "" : "\n") + status : "");
       info.style.display = info.textContent ? "block" : "none";
-      btns.replaceChildren(...list.map((s) => mkBtn("\u2699 Calculer le plan : " + s.label + " (" + s.roster.length + (s.academy.length ? " + " + s.academy.length + " acad\xE9mie" : "") + ")", "#7a3fd0", () => compute(s))));
+      const wnl = /^\/wnl\//.test(location.pathname);
+      const here = list.filter((s) => s.team && !/^\/events\//.test(location.pathname) && s.team.club !== wnl);
+      const shown = here.length ? here : list;
+      const shownKey = shown.map((s) => s.key + s.at).join("|");
+      if (shownKey !== btnsKey) {
+        btnsKey = shownKey;
+        btns.replaceChildren(...shown.flatMap((s) => {
+          const size = " (" + s.roster.length + (s.academy.length ? " + " + s.academy.length + " acad\xE9mie" : "") + ")";
+          if (!s.team) return [mkBtn("\u2699 Calculer le plan : " + s.label + size, "#7a3fd0", () => compute(s))];
+          const out = document.createElement("input");
+          out.placeholder = "Entra\xEEnement : \xE0 laisser de c\xF4t\xE9 (noms, virgules)";
+          out.setAttribute("aria-label", "Joueurs \xE0 laisser de c\xF4t\xE9 \xE0 l'entra\xEEnement");
+          out.value = outs[s.key] ?? "";
+          out.style.cssText = "padding:8px;border:1px solid #666;border-radius:8px;background:#fff;color:#000;font:13px sans-serif";
+          for (const ev of ["keydown", "keyup", "keypress", "input", "paste"]) out.addEventListener(ev, (x) => x.stopPropagation());
+          out.onchange = () => {
+            outs[s.key] = out.value;
+            try {
+              localStorage.setItem(OUT, JSON.stringify(outs));
+            } catch {
+            }
+          };
+          return [
+            mkBtn("\u27F3 Mettre \xE0 jour Base et Entra\xEEnement : " + s.label, "#2a9d55", () => updatePresets(s)),
+            out,
+            mkBtn("\u2699 Calculer le plan : " + s.label + size, "#7a3fd0", () => compute(s))
+          ];
+        }));
+      }
       bDetail.style.display = report ? "block" : "none";
       panel.style.display = open && report ? "block" : "none";
       pre.textContent = report;
     }
+    let btnsKey = "";
     let last = "";
     setInterval(() => {
       if (location.pathname !== last) {
@@ -4590,7 +4777,7 @@ function waLineupBundle() {
 }
 waLineupBundle();
 
-// ---- Partie « application » : worldaces-lineup-apply 1.12.0 ----
+// ---- Partie « application » : worldaces-lineup-apply 1.13.0 ----
 
 // Navigateurs : Violentmonkey lit @inject-into page, Tampermonkey (Chrome) lit @sandbox raw ;
 // les deux font tourner le script DANS la page (nécessaire : Response, JSON et React de la page).
@@ -4616,6 +4803,11 @@ waLineupBundle();
 // enregistré : le bouton Enregistrer reste grisé. On fait une petite retouche (n'importe quel réglage), on
 // enregistre, et le script remet le plan dans l'envoi ({tactics: …}) : la retouche est annulée.
 // Comme l'écran affiche déjà le plan, l'envoi reste cohérent (pas d'erreur d'héritage).
+//
+// Presets Base et Entraînement (v1.13) : la partie « calcul » du tout-en-un envoie les deux plans
+// (événement `wa-update-presets`) ; ils sont mis dans les presets du jeu qui portent ces noms (slotOf),
+// actifs ou non, à chaque lecture de /team/manage, jusqu'à leur enregistrement (30 min au plus). Le
+// plan collé ou ouvert (« prochain match ») va toujours dans le preset actif, comme avant.
 //
 // Enregistrer actif sans retouche (v1.1) : la page est en React. Après le rechargement, le script
 // cherche dans l'arbre React l'état (useState / useReducer) qui contient la config. Constat
@@ -4735,8 +4927,7 @@ waLineupBundle();
   }
 
   // ---- 3. Injecter le plan dans la config que la page LIT (avant affichage) -------------
-  function applyPlan(c) {
-    const r = resolved;
+  function applyPlan(c, r) {
     c.lineup = Object.assign({}, c.lineup, r.slots, { bench: r.bench });
     const court = new Set(Object.values(r.slots));
     const squad = new Set([...court, ...r.bench, r.secondLibero].filter(Boolean));
@@ -4843,24 +5034,113 @@ waLineupBundle();
     if (!first && Date.now() > injectUntil) return null;
     const targets = injectTargets(data, path);
     if (!targets.length) return null;
-    targets.forEach((t) => { applyPlan(t.cfg); injected.push(path + ' → ' + t.where); });
+    const original = JSON.parse(oStringify(targets[targets.length - 1].cfg)); // avant le plan
+    targets.forEach((t) => { applyPlan(t.cfg, resolved); injected.push(path + ' → ' + t.where); });
     fixUntil = Date.now() + FIX_MS;
     if (first) {
       save(STORE_ARMED, 0);
       injectUntil = Date.now() + INJECT_MS;
-      const original = JSON.parse(oStringify(targets[targets.length - 1].cfg));
       setStatus('✓ Plan chargé dans : ' + injected.join(' ; '));
       unlockSave(original, Date.now() + 15000);
     } else setStatus('✓ Plan chargé dans : ' + injected.join(' ; '));
     return data;
   }
+  // ---- 3 bis. Presets « Base » et « Entraînement » --------------------------------------
+  const STORE_PENDING = 'wa-apply-pending'; // {équipe: {until, plans: {base?, training?: texte du plan}}}
+  const SLOT_NAMES = { base: 'Base', training: 'Entraînement' };
+  const pending = load(STORE_PENDING, {});
+  let cands = [];          // configs vues au dernier chargement : [{slot|null, cfg}], pour reconnaître un envoi
+  const lastSent = {};     // slot → {plan, until} : le jeu envoie parfois deux fois le même enregistrement
+  function pendingOf(id) {
+    const p = pending[id];
+    if (p && p.until > Date.now() && Object.keys(p.plans).length) return p;
+    if (p) { delete pending[id]; save(STORE_PENDING, pending); }
+    return null;
+  }
+  /** Preset du jeu d'un plan, d'après son nom ; « auto » sert de Base s'il n'y a pas de preset Base. */
+  function slotOf(list, slot) {
+    const find = (re) => list.find((p) => p && typeof p.name === 'string' && re.test(norm(p.name)));
+    return slot === 'training' ? find(/entrain|training|amical|friendl/) : find(/^bas(e|ique|ic)\b/) || find(/^auto$/);
+  }
+  function resolveText(text) {
+    const keep = [planText, resolved, problems];
+    planText = text;
+    resolvePlan();
+    const out = { plan: resolved, problems };
+    [planText, resolved, problems] = keep;
+    return out;
+  }
+  /** Met les plans en attente dans les presets de la réponse /team/manage. */
+  function injectPending(data, path) {
+    const tm = data && data.team, list = data && data.lineupPresets;
+    if (path !== '/team/manage' || !tm || !Array.isArray(list) || !PAGE.test(location.pathname)) return null;
+    const p = pendingOf(tm.id);
+    if (!p) return null;
+    const lines = [], put = [];
+    let original = null;
+    const seen = list.filter((x) => x && isCfg(x.config)).map((x) => ({ preset: x, slot: null, cfg: JSON.parse(oStringify(x.config)) }));
+    for (const slot of Object.keys(p.plans)) {
+      const label = '« ' + SLOT_NAMES[slot] + ' »';
+      const preset = slotOf(list, slot);
+      const res = resolveText(p.plans[slot]);
+      if (!preset || !isCfg(preset.config)) { lines.push('⚠ Pas de preset ' + label + ' dans le jeu : crée-le, puis recharge la page (le plan attend).'); continue; }
+      if (!res.plan) { lines.push('⚠ ' + label + ' : plan incomplet, ' + res.problems.slice(0, 4).join(' ; ')); continue; }
+      seen.forEach((x) => { if (x.preset === preset) x.slot = slot; });
+      if (preset.isActive) original = JSON.parse(oStringify(preset.config));
+      applyPlan(preset.config, res.plan);
+      if (preset.isActive && isCfg(tm.tactics)) applyPlan(tm.tactics, res.plan);
+      seen.push({ slot, cfg: JSON.parse(oStringify(preset.config)) });
+      put.push('« ' + preset.name + ' »' + (preset.isActive ? ' (actif)' : ''));
+    }
+    cands = seen.map((x) => ({ slot: x.slot, cfg: x.cfg, team: tm.id }));
+    if (put.length) lines.unshift('✓ Plans mis dans ' + put.join(' et ') + '. Rien n\'est encore enregistré : ouvre chacun de ces presets, vérifie et ENREGISTRE (petite retouche si le bouton est grisé, le script l\'annule).');
+    setStatus(lines.join('\n'));
+    if (original) unlockSave(original, Date.now() + 15000, true);
+    return put.length ? data : null;
+  }
+  /** Part des réglages identiques entre deux configs (0 à 1). */
+  function likeness(a, b) {
+    const flat = (v, p, m) => { if (v && typeof v === 'object') Object.keys(v).forEach((k) => flat(v[k], p + '/' + k, m)); else m.set(p, v); return m; };
+    const x = flat(a, '', new Map()), y = flat(b, '', new Map());
+    let same = 0;
+    x.forEach((v, k) => { if (y.has(k) && y.get(k) === v) same++; });
+    return same / Math.max(1, x.size, y.size);
+  }
+  /** Preset en attente que la page enregistre (celui dont la config ressemble le plus à l'envoi), ou null. */
+  function pendingSlotOf(cfg) {
+    let best = null, top = 0, tie = false;
+    for (const c of cands) {
+      const l = likeness(cfg, c.cfg);
+      if (l > top) { top = l; best = c; tie = false; } else if (l === top && best && c.slot !== best.slot) tie = true;
+    }
+    return best && best.slot && !tie ? best : null;
+  }
+  /** Remet le plan dans l'envoi d'un preset en attente ; null = envoi laissé tel quel. */
+  function fixPending(body, key) {
+    const c = cands.length ? pendingSlotOf(body[key]) : null;
+    if (!c) return null;
+    const p = pendingOf(c.team);
+    let plan = p && p.plans[c.slot] ? resolveText(p.plans[c.slot]).plan : null;
+    if (plan) {
+      lastSent[c.slot] = { plan, until: Date.now() + 10000 };
+      delete p.plans[c.slot];
+      save(STORE_PENDING, pending);
+    } else if (lastSent[c.slot] && lastSent[c.slot].until > Date.now()) plan = lastSent[c.slot].plan;
+    if (!plan) return null;
+    applyPlan(body[key], plan);
+    const rest = p ? Object.keys(p.plans).map((k) => '« ' + SLOT_NAMES[k] + ' »') : [];
+    setStatus('✓ « ' + SLOT_NAMES[c.slot] + ' » : enregistrement envoyé avec le plan.' + (rest.length ? ' Reste à enregistrer : ' + rest.join(', ') + '.' : ' Tout est envoyé, recharge la page pour vérifier.'));
+    return body;
+  }
+
   /** Remet l'ancienne config dans la référence « enregistrée » de React → Enregistrer s'active. */
-  function unlockSave(original, until) {
+  function unlockSave(original, until, quiet) {
     let cands = [];
     try { cands = findConfigStates().filter((c) => c.dispatch); } catch (e) { /* page pas prête */ }
-    if (!cands.length && Date.now() < until) { setTimeout(() => unlockSave(original, until), 500); return; }
+    if (!cands.length && Date.now() < until) { setTimeout(() => unlockSave(original, until, quiet), 500); return; }
     const retouche = 'fais une petite retouche (ex. un interrupteur de réception) pour activer Enregistrer, puis ENREGISTRE : le script remet le plan dans l\'envoi.';
     const where = ' [' + injected.join(' ; ') + ']';
+    if (cands.length !== 1 && quiet) return;
     if (cands.length !== 1) {
       setStatus('✓ Plan chargé' + where + ' (' + cands.length + ' états trouvés, activation auto impossible). Vérifie les onglets, ' + retouche);
       return;
@@ -4868,22 +5148,27 @@ waLineupBundle();
     const c = cands[0];
     try {
       c.dispatch(c.key ? Object.assign({}, c.state, { [c.key]: original }) : original);
-      setStatus('✓ Plan chargé' + where + ', Enregistrer devrait être actif (' + c.label + '). Vérifie les onglets puis ENREGISTRE. Si le bouton reste grisé, ' + retouche);
-    } catch (e) { setStatus('✓ Plan chargé' + where + '. ' + retouche); }
+      if (!quiet) setStatus('✓ Plan chargé' + where + ', Enregistrer devrait être actif (' + c.label + '). Vérifie les onglets puis ENREGISTRE. Si le bouton reste grisé, ' + retouche);
+    } catch (e) { if (!quiet) setStatus('✓ Plan chargé' + where + '. ' + retouche); }
   }
   // Envoi de la sauvegarde ({tactics: config}) : on y remet le plan, ce qui annule la retouche.
   JSON.stringify = function (v) {
     // Corps d'enregistrement : {tactics: config} (event, équipe) ; sur les pages de ligue, aussi
     // {config: …, name…} (preset : objet court, pour ne pas confondre avec une réponse mise en cache).
     const team = /^\/team\//.test(location.pathname);
-    const key = fixUntil && v && typeof v === 'object' && !Array.isArray(v) && PAGE.test(location.pathname)
+    const key = (fixUntil || cands.length) && v && typeof v === 'object' && !Array.isArray(v) && PAGE.test(location.pathname)
       ? (isCfg(v.tactics) ? 'tactics' : team && isCfg(v.config) && Object.keys(v).length <= 6 ? 'config' : null) : null;
     if (key) {
       if (Date.now() > fixUntil) fixUntil = 0;
-      else {
+      if (!fixUntil) {
+        try {
+          const fixed = fixPending(JSON.parse(oStringify.apply(this, arguments)), key);
+          if (fixed) return oStringify(fixed);
+        } catch (e) { setStatus('Erreur à l\'enregistrement : ' + e.message); }
+      } else {
         try {
           const body = JSON.parse(oStringify.apply(this, arguments));
-          applyPlan(body[key]);
+          applyPlan(body[key], resolved);
           fixUntil = 0;
           setStatus('✓ Enregistrement envoyé avec le plan (retouche annulée). Recharge la page pour vérifier.');
           return oStringify(body);
@@ -4896,6 +5181,10 @@ waLineupBundle();
   function onResponse(url, data) {
     if (typeof url !== 'string' || url.indexOf(API) !== 0 || FORBIDDEN.test(url.slice(API.length))) return null;
     try { const before = names.size; indexPlayers(data, 0); if (names.size !== before) learned(); } catch (e) {}
+    try {
+      const m = isArmed() || Date.now() < injectUntil ? null : injectPending(data, url.slice(API.length).split('?')[0]);
+      if (m) return m;
+    } catch (e) { setStatus('Erreur : ' + e.message); }
     try { return maybeInject(data, url.slice(API.length).split('?')[0]); } catch (e) { setStatus('Erreur : ' + e.message); return null; }
   }
   const RP = Response.prototype;
@@ -5079,7 +5368,7 @@ waLineupBundle();
     };
   }
   // </wa-dock>
-  let dock, box, info, bPaste, bArm;
+  let dock, box, info, bPaste, bArm, bDrop;
   function mkBtn(label, color, onclick) {
     const b = document.createElement('button');
     b.textContent = label;
@@ -5240,7 +5529,13 @@ waLineupBundle();
         setStatus('Rechargement…');
         setTimeout(function () { location.reload(); }, 300);
       });
-      box.append(info, bPaste, bArm);
+      bDrop = mkBtn('Ne plus mettre Base / Entraînement', '#555', function () {
+        for (const k of Object.keys(pending)) delete pending[k];
+        save(STORE_PENDING, pending);
+        cands = [];
+        setStatus('Mise à jour annulée : recharge la page pour revoir les presets enregistrés.');
+      });
+      box.append(info, bPaste, bArm, bDrop);
       dock = waDock('lineup-apply', 'Lineup : charger un plan', 11);
       dock.body.append(box);
     }
@@ -5256,6 +5551,7 @@ waLineupBundle();
     } else txt += 'plan incomplet : ' + problems.slice(0, 4).join(' ; ');
     if (status) txt += '\n' + status;
     info.textContent = txt;
+    bDrop.style.display = Object.keys(pending).some(pendingOf) ? 'block' : 'none';
     bArm.style.display = resolved ? 'block' : 'none';
     bArm.textContent = isArmed() ? 'Annuler' : 'Charger le plan dans l\'écran';
     bArm.style.background = isArmed() ? '#c0392b' : '#2a9d55';
@@ -5272,6 +5568,17 @@ waLineupBundle();
     save(STORE_ARMED, 0);
     resolvePlan();
     setStatus(resolved ? 'Plan calculé reçu (' + planText.length + ' caractères) : « Charger le plan dans l\'écran » pour le mettre dans la page.' : 'Plan calculé reçu, mais incomplet (voir ci-dessus).');
+  });
+
+  // Plans « Base » et « Entraînement » calculés par le tout-en-un : {teamId, plans: {base, training}}.
+  window.addEventListener('wa-update-presets', function (ev) {
+    const d = ev && ev.detail;
+    if (!d || !d.teamId || !d.plans) return;
+    pending[d.teamId] = { until: Date.now() + FIX_MS, plans: d.plans };
+    save(STORE_PENDING, pending);
+    save(STORE_ARMED, 0);
+    setStatus('Rechargement…');
+    setTimeout(function () { location.reload(); }, 300);
   });
 
   resolvePlan();

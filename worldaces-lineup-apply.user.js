@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – appliquer une lineup
 // @namespace    peariforme.worldaces
-// @version      1.12.0.202612261459
+// @version      1.13.0.202612261544
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-apply.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-apply.user.js
 // @description  Charge un plan de lineup complet (généré par src/lineup-plan) dans l'écran de formation : la page affiche le plan comme s'il était enregistré, tu vérifies, puis tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -36,6 +36,11 @@
 // enregistré : le bouton Enregistrer reste grisé. On fait une petite retouche (n'importe quel réglage), on
 // enregistre, et le script remet le plan dans l'envoi ({tactics: …}) : la retouche est annulée.
 // Comme l'écran affiche déjà le plan, l'envoi reste cohérent (pas d'erreur d'héritage).
+//
+// Presets Base et Entraînement (v1.13) : la partie « calcul » du tout-en-un envoie les deux plans
+// (événement `wa-update-presets`) ; ils sont mis dans les presets du jeu qui portent ces noms (slotOf),
+// actifs ou non, à chaque lecture de /team/manage, jusqu'à leur enregistrement (30 min au plus). Le
+// plan collé ou ouvert (« prochain match ») va toujours dans le preset actif, comme avant.
 //
 // Enregistrer actif sans retouche (v1.1) : la page est en React. Après le rechargement, le script
 // cherche dans l'arbre React l'état (useState / useReducer) qui contient la config. Constat
@@ -155,8 +160,7 @@
   }
 
   // ---- 3. Injecter le plan dans la config que la page LIT (avant affichage) -------------
-  function applyPlan(c) {
-    const r = resolved;
+  function applyPlan(c, r) {
     c.lineup = Object.assign({}, c.lineup, r.slots, { bench: r.bench });
     const court = new Set(Object.values(r.slots));
     const squad = new Set([...court, ...r.bench, r.secondLibero].filter(Boolean));
@@ -263,24 +267,113 @@
     if (!first && Date.now() > injectUntil) return null;
     const targets = injectTargets(data, path);
     if (!targets.length) return null;
-    targets.forEach((t) => { applyPlan(t.cfg); injected.push(path + ' → ' + t.where); });
+    const original = JSON.parse(oStringify(targets[targets.length - 1].cfg)); // avant le plan
+    targets.forEach((t) => { applyPlan(t.cfg, resolved); injected.push(path + ' → ' + t.where); });
     fixUntil = Date.now() + FIX_MS;
     if (first) {
       save(STORE_ARMED, 0);
       injectUntil = Date.now() + INJECT_MS;
-      const original = JSON.parse(oStringify(targets[targets.length - 1].cfg));
       setStatus('✓ Plan chargé dans : ' + injected.join(' ; '));
       unlockSave(original, Date.now() + 15000);
     } else setStatus('✓ Plan chargé dans : ' + injected.join(' ; '));
     return data;
   }
+  // ---- 3 bis. Presets « Base » et « Entraînement » --------------------------------------
+  const STORE_PENDING = 'wa-apply-pending'; // {équipe: {until, plans: {base?, training?: texte du plan}}}
+  const SLOT_NAMES = { base: 'Base', training: 'Entraînement' };
+  const pending = load(STORE_PENDING, {});
+  let cands = [];          // configs vues au dernier chargement : [{slot|null, cfg}], pour reconnaître un envoi
+  const lastSent = {};     // slot → {plan, until} : le jeu envoie parfois deux fois le même enregistrement
+  function pendingOf(id) {
+    const p = pending[id];
+    if (p && p.until > Date.now() && Object.keys(p.plans).length) return p;
+    if (p) { delete pending[id]; save(STORE_PENDING, pending); }
+    return null;
+  }
+  /** Preset du jeu d'un plan, d'après son nom ; « auto » sert de Base s'il n'y a pas de preset Base. */
+  function slotOf(list, slot) {
+    const find = (re) => list.find((p) => p && typeof p.name === 'string' && re.test(norm(p.name)));
+    return slot === 'training' ? find(/entrain|training|amical|friendl/) : find(/^bas(e|ique|ic)\b/) || find(/^auto$/);
+  }
+  function resolveText(text) {
+    const keep = [planText, resolved, problems];
+    planText = text;
+    resolvePlan();
+    const out = { plan: resolved, problems };
+    [planText, resolved, problems] = keep;
+    return out;
+  }
+  /** Met les plans en attente dans les presets de la réponse /team/manage. */
+  function injectPending(data, path) {
+    const tm = data && data.team, list = data && data.lineupPresets;
+    if (path !== '/team/manage' || !tm || !Array.isArray(list) || !PAGE.test(location.pathname)) return null;
+    const p = pendingOf(tm.id);
+    if (!p) return null;
+    const lines = [], put = [];
+    let original = null;
+    const seen = list.filter((x) => x && isCfg(x.config)).map((x) => ({ preset: x, slot: null, cfg: JSON.parse(oStringify(x.config)) }));
+    for (const slot of Object.keys(p.plans)) {
+      const label = '« ' + SLOT_NAMES[slot] + ' »';
+      const preset = slotOf(list, slot);
+      const res = resolveText(p.plans[slot]);
+      if (!preset || !isCfg(preset.config)) { lines.push('⚠ Pas de preset ' + label + ' dans le jeu : crée-le, puis recharge la page (le plan attend).'); continue; }
+      if (!res.plan) { lines.push('⚠ ' + label + ' : plan incomplet, ' + res.problems.slice(0, 4).join(' ; ')); continue; }
+      seen.forEach((x) => { if (x.preset === preset) x.slot = slot; });
+      if (preset.isActive) original = JSON.parse(oStringify(preset.config));
+      applyPlan(preset.config, res.plan);
+      if (preset.isActive && isCfg(tm.tactics)) applyPlan(tm.tactics, res.plan);
+      seen.push({ slot, cfg: JSON.parse(oStringify(preset.config)) });
+      put.push('« ' + preset.name + ' »' + (preset.isActive ? ' (actif)' : ''));
+    }
+    cands = seen.map((x) => ({ slot: x.slot, cfg: x.cfg, team: tm.id }));
+    if (put.length) lines.unshift('✓ Plans mis dans ' + put.join(' et ') + '. Rien n\'est encore enregistré : ouvre chacun de ces presets, vérifie et ENREGISTRE (petite retouche si le bouton est grisé, le script l\'annule).');
+    setStatus(lines.join('\n'));
+    if (original) unlockSave(original, Date.now() + 15000, true);
+    return put.length ? data : null;
+  }
+  /** Part des réglages identiques entre deux configs (0 à 1). */
+  function likeness(a, b) {
+    const flat = (v, p, m) => { if (v && typeof v === 'object') Object.keys(v).forEach((k) => flat(v[k], p + '/' + k, m)); else m.set(p, v); return m; };
+    const x = flat(a, '', new Map()), y = flat(b, '', new Map());
+    let same = 0;
+    x.forEach((v, k) => { if (y.has(k) && y.get(k) === v) same++; });
+    return same / Math.max(1, x.size, y.size);
+  }
+  /** Preset en attente que la page enregistre (celui dont la config ressemble le plus à l'envoi), ou null. */
+  function pendingSlotOf(cfg) {
+    let best = null, top = 0, tie = false;
+    for (const c of cands) {
+      const l = likeness(cfg, c.cfg);
+      if (l > top) { top = l; best = c; tie = false; } else if (l === top && best && c.slot !== best.slot) tie = true;
+    }
+    return best && best.slot && !tie ? best : null;
+  }
+  /** Remet le plan dans l'envoi d'un preset en attente ; null = envoi laissé tel quel. */
+  function fixPending(body, key) {
+    const c = cands.length ? pendingSlotOf(body[key]) : null;
+    if (!c) return null;
+    const p = pendingOf(c.team);
+    let plan = p && p.plans[c.slot] ? resolveText(p.plans[c.slot]).plan : null;
+    if (plan) {
+      lastSent[c.slot] = { plan, until: Date.now() + 10000 };
+      delete p.plans[c.slot];
+      save(STORE_PENDING, pending);
+    } else if (lastSent[c.slot] && lastSent[c.slot].until > Date.now()) plan = lastSent[c.slot].plan;
+    if (!plan) return null;
+    applyPlan(body[key], plan);
+    const rest = p ? Object.keys(p.plans).map((k) => '« ' + SLOT_NAMES[k] + ' »') : [];
+    setStatus('✓ « ' + SLOT_NAMES[c.slot] + ' » : enregistrement envoyé avec le plan.' + (rest.length ? ' Reste à enregistrer : ' + rest.join(', ') + '.' : ' Tout est envoyé, recharge la page pour vérifier.'));
+    return body;
+  }
+
   /** Remet l'ancienne config dans la référence « enregistrée » de React → Enregistrer s'active. */
-  function unlockSave(original, until) {
+  function unlockSave(original, until, quiet) {
     let cands = [];
     try { cands = findConfigStates().filter((c) => c.dispatch); } catch (e) { /* page pas prête */ }
-    if (!cands.length && Date.now() < until) { setTimeout(() => unlockSave(original, until), 500); return; }
+    if (!cands.length && Date.now() < until) { setTimeout(() => unlockSave(original, until, quiet), 500); return; }
     const retouche = 'fais une petite retouche (ex. un interrupteur de réception) pour activer Enregistrer, puis ENREGISTRE : le script remet le plan dans l\'envoi.';
     const where = ' [' + injected.join(' ; ') + ']';
+    if (cands.length !== 1 && quiet) return;
     if (cands.length !== 1) {
       setStatus('✓ Plan chargé' + where + ' (' + cands.length + ' états trouvés, activation auto impossible). Vérifie les onglets, ' + retouche);
       return;
@@ -288,22 +381,27 @@
     const c = cands[0];
     try {
       c.dispatch(c.key ? Object.assign({}, c.state, { [c.key]: original }) : original);
-      setStatus('✓ Plan chargé' + where + ', Enregistrer devrait être actif (' + c.label + '). Vérifie les onglets puis ENREGISTRE. Si le bouton reste grisé, ' + retouche);
-    } catch (e) { setStatus('✓ Plan chargé' + where + '. ' + retouche); }
+      if (!quiet) setStatus('✓ Plan chargé' + where + ', Enregistrer devrait être actif (' + c.label + '). Vérifie les onglets puis ENREGISTRE. Si le bouton reste grisé, ' + retouche);
+    } catch (e) { if (!quiet) setStatus('✓ Plan chargé' + where + '. ' + retouche); }
   }
   // Envoi de la sauvegarde ({tactics: config}) : on y remet le plan, ce qui annule la retouche.
   JSON.stringify = function (v) {
     // Corps d'enregistrement : {tactics: config} (event, équipe) ; sur les pages de ligue, aussi
     // {config: …, name…} (preset : objet court, pour ne pas confondre avec une réponse mise en cache).
     const team = /^\/team\//.test(location.pathname);
-    const key = fixUntil && v && typeof v === 'object' && !Array.isArray(v) && PAGE.test(location.pathname)
+    const key = (fixUntil || cands.length) && v && typeof v === 'object' && !Array.isArray(v) && PAGE.test(location.pathname)
       ? (isCfg(v.tactics) ? 'tactics' : team && isCfg(v.config) && Object.keys(v).length <= 6 ? 'config' : null) : null;
     if (key) {
       if (Date.now() > fixUntil) fixUntil = 0;
-      else {
+      if (!fixUntil) {
+        try {
+          const fixed = fixPending(JSON.parse(oStringify.apply(this, arguments)), key);
+          if (fixed) return oStringify(fixed);
+        } catch (e) { setStatus('Erreur à l\'enregistrement : ' + e.message); }
+      } else {
         try {
           const body = JSON.parse(oStringify.apply(this, arguments));
-          applyPlan(body[key]);
+          applyPlan(body[key], resolved);
           fixUntil = 0;
           setStatus('✓ Enregistrement envoyé avec le plan (retouche annulée). Recharge la page pour vérifier.');
           return oStringify(body);
@@ -316,6 +414,10 @@
   function onResponse(url, data) {
     if (typeof url !== 'string' || url.indexOf(API) !== 0 || FORBIDDEN.test(url.slice(API.length))) return null;
     try { const before = names.size; indexPlayers(data, 0); if (names.size !== before) learned(); } catch (e) {}
+    try {
+      const m = isArmed() || Date.now() < injectUntil ? null : injectPending(data, url.slice(API.length).split('?')[0]);
+      if (m) return m;
+    } catch (e) { setStatus('Erreur : ' + e.message); }
     try { return maybeInject(data, url.slice(API.length).split('?')[0]); } catch (e) { setStatus('Erreur : ' + e.message); return null; }
   }
   const RP = Response.prototype;
@@ -499,7 +601,7 @@
     };
   }
   // </wa-dock>
-  let dock, box, info, bPaste, bArm;
+  let dock, box, info, bPaste, bArm, bDrop;
   function mkBtn(label, color, onclick) {
     const b = document.createElement('button');
     b.textContent = label;
@@ -660,7 +762,13 @@
         setStatus('Rechargement…');
         setTimeout(function () { location.reload(); }, 300);
       });
-      box.append(info, bPaste, bArm);
+      bDrop = mkBtn('Ne plus mettre Base / Entraînement', '#555', function () {
+        for (const k of Object.keys(pending)) delete pending[k];
+        save(STORE_PENDING, pending);
+        cands = [];
+        setStatus('Mise à jour annulée : recharge la page pour revoir les presets enregistrés.');
+      });
+      box.append(info, bPaste, bArm, bDrop);
       dock = waDock('lineup-apply', 'Lineup : charger un plan', 11);
       dock.body.append(box);
     }
@@ -676,6 +784,7 @@
     } else txt += 'plan incomplet : ' + problems.slice(0, 4).join(' ; ');
     if (status) txt += '\n' + status;
     info.textContent = txt;
+    bDrop.style.display = Object.keys(pending).some(pendingOf) ? 'block' : 'none';
     bArm.style.display = resolved ? 'block' : 'none';
     bArm.textContent = isArmed() ? 'Annuler' : 'Charger le plan dans l\'écran';
     bArm.style.background = isArmed() ? '#c0392b' : '#2a9d55';
@@ -692,6 +801,17 @@
     save(STORE_ARMED, 0);
     resolvePlan();
     setStatus(resolved ? 'Plan calculé reçu (' + planText.length + ' caractères) : « Charger le plan dans l\'écran » pour le mettre dans la page.' : 'Plan calculé reçu, mais incomplet (voir ci-dessus).');
+  });
+
+  // Plans « Base » et « Entraînement » calculés par le tout-en-un : {teamId, plans: {base, training}}.
+  window.addEventListener('wa-update-presets', function (ev) {
+    const d = ev && ev.detail;
+    if (!d || !d.teamId || !d.plans) return;
+    pending[d.teamId] = { until: Date.now() + FIX_MS, plans: d.plans };
+    save(STORE_PENDING, pending);
+    save(STORE_ARMED, 0);
+    setStatus('Rechargement…');
+    setTimeout(function () { location.reload(); }, 300);
   });
 
   resolvePlan();
