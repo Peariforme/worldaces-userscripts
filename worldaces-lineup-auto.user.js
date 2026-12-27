@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.6.0.202612272104
+// @version      1.7.1.202612272123
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -47,7 +47,7 @@ function waLineupBundle() {
   ));
 
   var require_heap = __commonJS({
-    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../../home/user/Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -321,7 +321,7 @@ function waLineupBundle() {
   });
 
   var require_heap2 = __commonJS({
-    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../../home/user/Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -4441,24 +4441,29 @@ function waLineupBundle() {
   function withCandidates(st, data) {
     const ids = data?.playerIds;
     if (!Array.isArray(ids) || !ids.every((x) => typeof x === "string") || !st.club?.room) return st;
-    return { ...st, pending: { team: st.club.id, closed: st.club.young.filter((id) => !ids.includes(id)) } };
+    return { ...st, pending: { team: st.club.id, closed: st.club.young.filter((id) => !ids.includes(id)), open: st.club.young.filter((id) => ids.includes(id)) } };
   }
   function withClub(st, club) {
-    const add = st.pending?.team === club.id ? st.pending.closed : [];
-    return { club, closed: [.../* @__PURE__ */ new Set([...st.closed, ...add])] };
+    if (st.pending?.team !== club.id) return { club, closed: st.closed, open: st.open };
+    const { closed, open } = st.pending;
+    return {
+      club,
+      closed: [.../* @__PURE__ */ new Set([...st.closed.filter((id) => !open.includes(id)), ...closed])],
+      open: [.../* @__PURE__ */ new Set([...st.open.filter((id) => !closed.includes(id)), ...open])]
+    };
   }
 
   function servePlayers(plan) {
     return [.../* @__PURE__ */ new Set([...["1", "2", "3", "4", "5", "6"].map((k) => plan.lineup[k]), ...plan.bench || []])].filter((n) => n && n !== plan.lineup["0"] && n !== plan.secondLibero);
   }
 
-  var SERVE_RULE = { base: 1, perServe: 0.067, serveRef: 80, marksman: 1.3, minGain: 0.5 };
+  var SERVE_RULE = { base: 5.395, serve: 0.0203, power: 0.0288, minGain: 0.5 };
   var SERVE_VALUE = { outOfSystem: 0.577, inPlay: 0.34 };
   var serveValue = ([ace, oos, out]) => ace + SERVE_VALUE.outOfSystem * oos + SERVE_VALUE.inPlay * (100 - ace - oos - out);
   var has = (p, name) => p.traits.some((t) => t.toLowerCase().replace(/_/g, " ") === name);
   function chooseServe(p) {
     const r = SERVE_RULE;
-    const edge = p.est ? serveValue(p.est.float) - serveValue(p.est.topspin) : r.base - r.perServe * (p.serve - r.serveRef) - (has(p, "marksman") ? r.marksman : 0);
+    const edge = p.est ? serveValue(p.est.float) - serveValue(p.est.topspin) : r.base - r.serve * p.serve - r.power * p.power;
     const float = ["float serve", "hunter"].filter((t) => has(p, t)), meteor = has(p, "meteor serve") ? ["meteor serve"] : [];
     const min = meteor.length ? 1 : 0, max = float.length ? 99 : 100;
     const target = edge > 0 ? min : max;
@@ -4471,12 +4476,12 @@ function waLineupBundle() {
   function planServe(plan, players, natural, estimates = {}) {
     const rows = [];
     for (const name of servePlayers(plan)) {
-      const p = players.find((x) => x.fullName === name), serve = Number(p?.SERVE);
-      if (!p || !serve || typeof natural[name] !== "number") continue;
+      const p = players.find((x) => x.fullName === name), [serve, power] = ["serve", "power"].map((k) => Number(p?.[k]));
+      if (!p || !serve || !power || typeof natural[name] !== "number") continue;
       const est = estimates[name];
-      const c = chooseServe({ serve, traits: p.traits ?? [], natural: natural[name], est });
+      const c = chooseServe({ serve, power, traits: p.traits ?? [], natural: natural[name], est });
       (plan.serveTendency ?? (plan.serveTendency = {}))[name] = c.value;
-      rows.push({ name, serve, natural: natural[name], ...est ? { est } : {}, ...c });
+      rows.push({ name, serve: Number(p.SERVE) || serve, natural: natural[name], ...est ? { est } : {}, ...c });
     }
     return rows;
   }
@@ -4484,11 +4489,11 @@ function waLineupBundle() {
   function serveTable(rows) {
     if (!rows.length) return "";
     const setting = (r) => r.value === null ? "naturel (pas d'Override)" : (r.value <= 50 ? `Override Float ${100 - r.value} %` : `Override Topspin ${r.value} %`) + (r.kept.length ? ` (garde ${r.kept.map((t) => t.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ")})` : "");
-    const odds = (o) => o ? o.map(fr).join(" / ") : "fiche pas ouverte";
+    const odds = (o) => o ? o.map(fr).join(" / ") : "-";
     return `
 ## Service
 
-Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouvertes dans Tactics ; fiche pas ouverte : r\xE8gle de repli d'apr\xE8s SERVE. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
+Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, fautes), retrouv\xE9es \xE0 partir des stats serve et power ; vrais chiffres (xA / xOoS / xO) pour les joueurs dont la fiche a \xE9t\xE9 ouverte dans Tactics. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
 
 | Joueur | SERVE | Naturel (0 float, 100 topspin) | Float : xA / xOoS / xO | Topspin : xA / xOoS / xO | R\xE9glage | Gain / 100 services |
 |---|---|---|---|---|---|---|
@@ -4549,7 +4554,6 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
   var API = "https://api.worldaces.site";
   var PAGE = /^\/(events\/lineup|team\/manage\/formation|wnl\/manage\/lineup\/formation)/;
   var CARDS = /^\/(team\/manage|wnl\/manage)(\/|$)/;
-  var TACTICS = /^\/(team\/manage|wnl\/manage\/lineup)\/tactics/;
   var FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
   function findSquads(data, path) {
     const out = [];
@@ -4614,7 +4618,6 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         notes,
         lineup: p.lineup,
         squad: [...Object.values(p.lineup), ...p.bench, ...p.secondLibero ? [p.secondLibero] : []],
-        servers: serves.map((r) => r.name),
         kept,
         aligned,
         ...overlay ? { event: overlay.event } : {}
@@ -4624,8 +4627,14 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
     }
   }
   var ACADEMY_MAX_AGE = 20;
-  function youngCandidates(s, closed = []) {
-    return s.team?.club ? s.roster.filter((p) => (p.age ?? 99) <= ACADEMY_MAX_AGE && !s.team?.used.has(p.id ?? "") && !closed.includes(p.id ?? "")) : [];
+  function youngCandidates(s, { closed, open } = { closed: [], open: [] }) {
+    return s.team?.club ? s.roster.filter((p) => (p.age ?? 99) <= ACADEMY_MAX_AGE && (open.includes(p.id ?? "") || !s.team?.used.has(p.id ?? "") && !closed.includes(p.id ?? ""))) : [];
+  }
+  function closedNotes(s, st, planText) {
+    if (!s.team?.club) return [];
+    const free = new Set(youngCandidates(s, st));
+    const inPlan = s.roster.filter((p) => (p.age ?? 99) <= ACADEMY_MAX_AGE && !free.has(p) && planText.includes(JSON.stringify(fullName(p))));
+    return inPlan.length ? ["\u{1F512} Jeunes du plan non prot\xE9g\xE9s, Academy d\xE9j\xE0 ferm\xE9e : " + inPlan.map((p) => `${fullName(p)} (${st.closed.includes(p.id ?? "") ? "absent de la liste du jeu" : "d\xE9j\xE0 cit\xE9 dans un preset"})`).join(", ") + "."] : [];
   }
   function mainPlayers(plan) {
     return /* @__PURE__ */ new Set([...Object.values(plan.lineup), ...plan.designatedSubs.filter((d) => !plan.designatedSetters.includes(d.starter)).map((d) => d.bench)]);
@@ -4652,7 +4661,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
   }
   function youngNotes(kept, aligned) {
     return [
-      ...aligned.length ? ["\u26A0\uFE0F Jeunes align\xE9s (titulaires ou rempla\xE7ants) : " + aligned.join(", ") + ". Enregistrer ce plan leur ferme l'Academy ; pour les y garder, mets leur nom dans \xAB Academy : \xE0 ne pas aligner \xBB et recalcule."] : [],
+      ...aligned.length ? ["\u26A0\uFE0F Jeunes align\xE9s (titulaires ou rempla\xE7ants) : " + aligned.join(", ") + ". Enregistrer ce plan leur ferme l'Academy."] : [],
       ...kept.length ? ["\u{1F393} Hors du plan, gard\xE9s pour l'Academy : " + kept.join(", ") + " (s'ils sont encore \xE9ligibles : liste relue chaque fois que tu ouvres la page Academy du jeu, puis reviens ici)."] : []
     ];
   }
@@ -4668,7 +4677,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
     lineup.synergyTimeLimitSec = Math.min(Number(lineup.synergyTimeLimitSec) || PAGE_SYNERGY_LIMIT_SEC, PAGE_SYNERGY_LIMIT_SEC);
     return p;
   }
-  function start(e, params, overlays2 = [], positions, makeWorker) {
+  function start(e, params, overlays2 = [], positions, makeWorker, version = "?") {
     const squads = /* @__PURE__ */ new Map();
     let status = "";
     let report = "";
@@ -4677,9 +4686,8 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
     const OUT = "wa-training-out";
     let outs = {};
     const KEEP = "wa-lineup-report";
-    let servers = {};
     try {
-      ({ status, report, csv, servers } = { status, report, csv, servers, ...JSON.parse(sessionStorage.getItem(KEEP) ?? "{}") });
+      ({ status, report, csv } = { status, report, csv, ...JSON.parse(sessionStorage.getItem(KEEP) ?? "{}") });
     } catch {
     }
     const EST = "wa-serve-estimates";
@@ -4692,17 +4700,11 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
       outs = JSON.parse(localStorage.getItem(OUT) ?? "{}") ?? {};
     } catch {
     }
-    const YOUNG = "wa-academy-out";
-    let academyOut = {};
-    try {
-      academyOut = JSON.parse(localStorage.getItem(YOUNG) ?? "{}") ?? {};
-    } catch {
-    }
     const ACADEMY = "wa-academy-state";
-    let academyState = { closed: [] };
+    let academyState = { closed: [], open: [] };
     try {
       const a = JSON.parse(localStorage.getItem(ACADEMY) ?? "null");
-      if (Array.isArray(a?.closed)) academyState = a;
+      if (Array.isArray(a?.closed)) academyState = { ...a, open: a.open ?? [], ...a.pending ? { pending: { open: [], ...a.pending } } : {} };
     } catch {
     }
     function setAcademy(st) {
@@ -4764,14 +4766,6 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         localStorage.setItem(EST, JSON.stringify(estimates));
       } catch {
       }
-      refresh();
-      dock?.toast("\u2713 Service lu : " + fullName(card.player));
-    }
-    function serveNote2(s) {
-      const list = servers[s.key];
-      if (!list?.length) return "";
-      const known = estimatesByName(estimates, everyone(s)), missing = list.filter((n) => !known[n]);
-      return missing.length ? `Service : fiches lues ${list.length - missing.length} / ${list.length}. \xC0 ouvrir dans Tactics, puis recalculer : ${missing.join(", ")}.` : `Service : fiches des ${list.length} serveurs lues.`;
     }
     function run(s, mode) {
       const t0 = Date.now();
@@ -4784,8 +4778,8 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         label: s.label,
         event: s.key.startsWith("event:"),
         mode,
-        out: [training ? outs[s.key] : "", academyOut[s.key]].filter(Boolean).join(", "),
-        young: youngCandidates(s, academyState.closed).map(fullName),
+        out: training ? outs[s.key] ?? "" : "",
+        young: youngCandidates(s, academyState).map(fullName),
         serve: Object.fromEntries([...s.roster, ...s.academy].flatMap((p) => typeof p.serveTendency === "number" ? [[fullName(p), p.serveTendency]] : [])),
         serveEst: estimatesByName(estimates, everyone(s))
       };
@@ -4798,7 +4792,8 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
             `${r.count} joueurs lus (${s.label})` + (r.injured.length ? ` ; bless\xE9s \xE9cart\xE9s : ${r.injured.map((x) => `${x.name} (jusqu'\xE0 ${new Date(x.until).toLocaleString()})`).join(", ")}` : ""),
             ...out.notes,
             ...youngNotes(out.kept, out.aligned),
-            `calcul en ${((Date.now() - t0) / 1e3).toFixed(1)} s ${where} (recherche de la chimie limit\xE9e \xE0 ${PAGE_SYNERGY_LIMIT_SEC} s).`
+            ...closedNotes(s, academyState, out.planText),
+            `worldaces-lineup-auto ${version}, calcul en ${((Date.now() - t0) / 1e3).toFixed(1)} s ${where} (recherche de la chimie limit\xE9e \xE0 ${PAGE_SYNERGY_LIMIT_SEC} s).`
           ]
         });
         const inPage = () => {
@@ -4842,7 +4837,6 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
       Promise.resolve().then(() => run(s, "best")).then(({ out, lines, csv: c, injured }) => {
         if ("error" in out) throw new Error(out.error);
         csv = c;
-        servers[s.key] = out.servers ?? [];
         report = lines.join("\n") + "\n\n" + out.markdown;
         status = "\u2713 Plan calcul\xE9 : " + seven(out.lineup) + (out.event ? " \xB7 event " + out.event : "") + (injured ? " \xB7 " + injured + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB." + youngNotes(out.kept, out.aligned).map((n) => "\n" + n).join("");
         window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: out.planText }));
@@ -4856,11 +4850,10 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         if ("error" in b.out) throw new Error(b.out.error);
         if ("error" in t.out) throw new Error(t.out.error);
         csv = b.csv;
-        servers[s.key] = [.../* @__PURE__ */ new Set([...b.out.servers ?? [], ...t.out.servers ?? []])];
         report = [b, t].map((x) => x.lines.join("\n") + "\n\n" + x.out.markdown).join("\n\n---\n\n");
         status = ["Base : " + seven(b.out.lineup), "Entra\xEEnement : " + seven(t.out.lineup), ...youngNotes(b.out.kept.filter((n) => t.out.kept.includes(n)), [.../* @__PURE__ */ new Set([...b.out.aligned, ...t.out.aligned])])].join("\n");
         try {
-          sessionStorage.setItem(KEEP, JSON.stringify({ status, report, csv, servers }));
+          sessionStorage.setItem(KEEP, JSON.stringify({ status, report, csv }));
         } catch {
         }
         refresh();
@@ -4933,16 +4926,13 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
       }
       if (!dock || !info || !btns || !panel || !pre || !bDetail) return;
       const onPage = PAGE.test(location.pathname);
-      dock.show(onPage || TACTICS.test(location.pathname));
+      dock.show(onPage);
       const list = [...squads.values()].sort((a, b) => b.at - a.at);
       const wnl = /^\/wnl\//.test(location.pathname);
       const here = list.filter((s) => s.team && !/^\/events\//.test(location.pathname) && s.team.club !== wnl);
       const shown = here.length ? here : list;
-      const service = here.map(serveNote2).filter(Boolean);
-      if (!onPage && !service.length) service.push("Service : calcule d'abord un plan dans Formation, puis ouvre ici la fiche des serveurs qu'il cite.");
-      info.textContent = [...list.length ? [] : ["Effectif pas encore charg\xE9 (recharge la page si besoin)."], ...status && onPage ? [status] : [], ...service].join("\n");
+      info.textContent = [...list.length ? [] : ["Effectif pas encore charg\xE9 (recharge la page si besoin)."], ...status ? [status] : []].join("\n");
       info.style.display = info.textContent ? "block" : "none";
-      btns.style.display = onPage ? "flex" : "none";
       const shownKey = shown.map((s) => s.key + s.at).join("|");
       if (shownKey !== btnsKey) {
         btnsKey = shownKey;
@@ -4966,11 +4956,9 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
             return f;
           };
           const out = field(outs, OUT, "Entra\xEEnement : \xE0 laisser de c\xF4t\xE9 (noms, virgules)", "Joueurs \xE0 laisser de c\xF4t\xE9 \xE0 l'entra\xEEnement");
-          const young = s.team.club ? [field(academyOut, YOUNG, "Academy : \xE0 ne pas aligner (noms, virgules)", "Joueurs \xE0 ne jamais aligner, gard\xE9s pour l'Academy")] : [];
           return [
             mkBtn("\u27F3 Mettre \xE0 jour Base et Entra\xEEnement : " + s.label, "#2a9d55", () => updatePresets(s)),
             out,
-            ...young,
             mkBtn("\u2699 Calculer le plan : " + s.label + size, "#7a3fd0", () => compute(s))
           ];
         }));
@@ -5010,7 +4998,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )));
+  )), "1.7.1");
 })();
 }
 waLineupBundle();
