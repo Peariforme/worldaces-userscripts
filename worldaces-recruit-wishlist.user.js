@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – wishlist de recrutement
 // @namespace    peariforme.worldaces
-// @version      1.4.0.202612261459
+// @version      1.4.1.202612272015
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @description  Sur la page de recrutement : calcule la wishlist conseillée (3 rôles, 3 traits, 3 signes ; moteur public + nos params) à partir de l'effectif déjà chargé par la page, et remplit le formulaire au clic ; tu vérifies et tu cliques toi-même sur Save. Aucune requête vers le site, aucun en-tête lu.
@@ -3646,6 +3646,10 @@
     if (roster.length < 7) return null;
     return { name: String(data.team.name ?? "club"), roster, academy: (data.academy?.players ?? []).filter(isRosterPlayer) };
   }
+  function wishlistRoster(roster, academy, knownTraits, now = Date.now()) {
+    const r = rosterToCsv(roster, academy, { now, keepInjured: true, knownTraits });
+    return { ...r, counted: [...new Set([...roster, ...academy].filter((p) => isInjured(p, now)).map(fullName))] };
+  }
   function findFormStates(root) {
     const out = [];
     const stack = [root];
@@ -3756,9 +3760,9 @@
       refresh();
       setTimeout(() => {
         try {
-          const r = rosterToCsv(s.roster, s.academy, { knownTraits: e.ALL_TRAITS });
+          const r = wishlistRoster(s.roster, s.academy, e.ALL_TRAITS);
           advice = adviseWishlist(e, r.csv, params);
-          report = `${s.name} : ${r.count} joueurs lus` + (r.injured.length ? ` (bless\xE9s \xE9cart\xE9s : ${r.injured.map((x) => x.name).join(", ")})` : "") + "\nTitulaires du 5-1 du moteur : " + advice.starters.join(", ") + "\n\nWishlist conseill\xE9e" + (current ? " (\u2713 d\xE9j\xE0 dans ta wishlist, + nouveau)" : "") + " :\n" + describeAdvice(advice, current);
+          report = `${s.name} : ${r.count} joueurs lus` + (r.counted.length ? ` (bless\xE9s compt\xE9s : ${r.counted.join(", ")})` : "") + "\nTitulaires du 5-1 du moteur : " + advice.starters.join(", ") + "\n\nWishlist conseill\xE9e" + (current ? " (\u2713 d\xE9j\xE0 dans ta wishlist, + nouveau)" : "") + " :\n" + describeAdvice(advice, current);
           status = current && sameWishlist(current, advice.wishlist) ? "\u2713 Ta wishlist est d\xE9j\xE0 celle conseill\xE9e." : "\u2713 Wishlist calcul\xE9e : v\xE9rifie, puis \xAB Remplir le formulaire \xBB.";
           open = true;
         } catch (err) {
