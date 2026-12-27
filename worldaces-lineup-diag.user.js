@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         WorldAces – diagnostic lineup
 // @namespace    peariforme.worldaces
-// @version      0.11.0.202612271140
+// @version      0.12.0.202612271943
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-diag.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-diag.user.js
-// @description  Sur les pages de lineup, copie un diagnostic : forme des données reçues et envoyées par la page, structure de l'écran. Aucune requête vers le site, aucun en-tête lu.
+// @description  Sur les pages de lineup, copie un diagnostic ou l'enregistre en fichier : réglages de service, forme des données reçues et envoyées par la page, structure de l'écran. Aucune requête vers le site, aucun en-tête lu.
 // @match        https://worldaces.site/*
 // @run-at       document-start
 // @inject-into  page
@@ -46,6 +46,61 @@
     for (const k of Object.keys(v)) indexPlayers(v[k], depth + 1);
   }
 
+  // ---- Réglage du service (v0.12) et données complètes en fichier ---------------------
+  // Dernières réponses et derniers envois complets des écrans d'équipe, sans clé secrète.
+  const fulls = new Map();
+  function clean(v, depth) {
+    if (depth > 14) return '…';
+    if (Array.isArray(v)) return v.map((x) => clean(x, depth + 1));
+    if (!v || typeof v !== 'object') return v;
+    const o = {};
+    for (const k of Object.keys(v)) if (!SECRET_KEY.test(k) && !/^(avatar|appearance)$/.test(k)) o[k] = clean(v[k], depth + 1);
+    return o;
+  }
+  function keepFull(label, d) {
+    const key = label + (d && d.team && d.team.id ? ' ' + d.team.id : '');
+    fulls.delete(key);
+    fulls.set(key, { from: label, at: new Date().toISOString(), data: clean(d, 0) });
+    if (fulls.size > 10) fulls.delete(fulls.keys().next().value);
+  }
+  const SERVE_KEY = /serv|float|spin/i;
+  const SERVE_KNOWN = /^(waitForServeTurn|subBackWaitForServeTurn|liberoWaitsForServer|pinchServer|serve)$/; // déjà connus (serve : stat)
+  /** Tout ce qui parle de service dans les données gardées : « où → chemin = valeur », ids en noms. */
+  function serveLines() {
+    const lines = [];
+    const n = (k) => (names.get(k) || k).replace(/ \[.*\]$/, '');
+    const walk = (v, p, from) => {
+      if (!v || typeof v !== 'object' || lines.length >= 600) return;
+      if (!Array.isArray(v) && typeof v.id === 'string' && names.has(v.id)) p += '(' + n(v.id) + ')';
+      for (const k of Object.keys(v)) {
+        if (/^(boxScores|recentChanges|traits)$/.test(k)) continue;
+        const q = p + (Array.isArray(v) ? '[' + k + ']' : '.' + n(k));
+        if (SERVE_KEY.test(k) && (!SERVE_KNOWN.test(k) || (v[k] && typeof v[k] === 'object'))) {
+          const val = oStringify(v[k], (kk, x) => (typeof x === 'string' && names.has(x) ? n(x) : x)) || '';
+          lines.push(from + ' → ' + q.replace(/^\./, '') + ' = ' + val.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, n).slice(0, 500));
+        } else walk(v[k], q, from);
+      }
+    };
+    for (const f of [...fulls.values()].reverse()) walk(f.data, '', f.from);
+    const out = [];
+    let size = 0;
+    const late = (l) => /roster|players/.test(l.split(' = ')[0]); // configs d'abord, fiches joueurs ensuite
+    for (const l of [...lines.filter((x) => !late(x)), ...lines.filter(late)]) { size += l.length; if (size > 6000) { out.push('… (suite dans le fichier)'); break; } out.push(l); }
+    return out;
+  }
+  function saveFile() {
+    if (!fulls.size) { btn3.textContent = '✗ Aucune donnée vue : recharge la page'; setTimeout(refresh, 4000); return; }
+    const t = oStringify({ page: location.pathname, at: new Date().toISOString(), names: Object.fromEntries(names), data: [...fulls.values()] });
+    const url = URL.createObjectURL(new Blob([t], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'worldaces-lineup-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    btn3.textContent = '✓ Fichier enregistré (' + Math.round(t.length / 1024) + ' Ko)';
+    setTimeout(refresh, 2500);
+  }
+
   // ---- Réponses (le jeu garde sa propre référence à fetch) ---------------------
   const RP = Response.prototype;
   const oJson = RP.json;
@@ -72,6 +127,7 @@
     try {
       const d = get();
       indexPlayers(d, 0);
+      if (/^\/(team|events|wnl)\//.test(path)) keepFull(path, d);
       // Toute config de formation dans la réponse, où qu'elle soit (preset actif > tactique
       // de l'équipe > autre) ; event/WNL = {config} des routes /events et /wnl.
       const found = [];
@@ -226,6 +282,7 @@
         if (known.size > 300) known.clear();
         known.add(key);
         const sent = isCfg(v.tactics) ? v.tactics : isCfg(v.config) ? v.config : null;
+        if (sent) keepFull('envoi', JSON.parse(out));
         if (sent) noteCommits('envoi', JSON.parse(oStringify(sent)), typeof v.name === 'string' ? v.name : '');
         if (v.tactics && v.tactics.lineup) { lastTactics = JSON.parse(out).tactics; lastConfig = lastTactics; bySource[sourceOfPage()] = lastTactics; }
         writes.push({ at: new Date().toISOString().slice(11, 19), keys: Object.keys(v).slice(0, 15), shape: shape(v, 0) });
@@ -273,7 +330,7 @@
     const sel = 'button,[role=button],[role=tab],select,input,[draggable=true],[data-position],[data-slot],[data-player-id],' +
       '[class*=slot],[class*=position],[class*=court],[class*=drop],[class*=zone],[class*=bench]';
     return [...new Set(document.querySelectorAll(sel))]
-      .filter((el) => el !== btn && el !== btn2 && !/^WA-OPTION$/.test(el.tagName))
+      .filter((el) => el !== btn && el !== btn2 && el !== btn3 && !/^WA-OPTION$/.test(el.tagName))
       .slice(0, 100).map(describe);
   }
   // Lineup actuelle traduite en noms (ce qui sert pour écrire l'outil d'application).
@@ -338,7 +395,7 @@
   function diagText() {
     own = true;
     try {
-      const out = { page: location.pathname, at: new Date().toISOString(), commits: [...commitSeen.values()], framework: (() => { try { return probe(); } catch (e) { return 'erreur : ' + e.message; } })(), screen: (() => { try { return screenStates(); } catch (e) { return 'erreur : ' + e.message; } })(),
+      const out = { page: location.pathname, at: new Date().toISOString(), serve: (() => { try { return serveLines(); } catch (e) { return 'erreur : ' + e.message; } })(), commits: [...commitSeen.values()], framework: (() => { try { return probe(); } catch (e) { return 'erreur : ' + e.message; } })(), screen: (() => { try { return screenStates(); } catch (e) { return 'erreur : ' + e.message; } })(),
         queries: (() => { try { return queries(); } catch (e) { return 'erreur : ' + e.message; } })(),
         network: (() => { try { return network(); } catch (e) { return 'erreur : ' + e.message; } })(), scriptStart: scriptStart + 'ms',
         storage: (() => { try { return storage(); } catch (e) { return 'erreur : ' + e.message; } })(), decoded: decoded(), writes: writes.slice(), responses: responses.slice(), dom: dom() };
@@ -537,7 +594,7 @@
     };
   }
   // </wa-dock>
-  let dock, btn, btn2;
+  let dock, btn, btn2, btn3;
   function flash2(msg) {
     btn2.textContent = msg;
     setTimeout(refresh, msg.startsWith("✗") ? 4000 : 1800);
@@ -555,12 +612,16 @@
       btn.onclick = function () {
         copy(diagText()).then(() => flash('✓ Copié'), () => flash('✗ Échec'));
       };
-      box.append(btn2, btn);
+      btn3 = document.createElement('button');
+      btn3.style.cssText = css + '#8a4fd0';
+      btn3.onclick = saveFile;
+      box.append(btn3, btn2, btn);
       dock = waDock('lineup-diag', 'Diagnostic de la lineup', 90);
       dock.body.append(box);
     }
     if (!dock) return;
     dock.show(PAGE.test(location.pathname));
+    btn3.textContent = 'Enregistrer tout en fichier (' + fulls.size + ')';
     const src = sourceOfPage();
     btn2.textContent = parts.length ? 'Copier la suite (' + parts.length + ')' :
       'Copier la config ' + (src === 'team' ? 'de ligue' : 'd\'event') + (bySource[src] ? '' : ' (pas encore vue)');

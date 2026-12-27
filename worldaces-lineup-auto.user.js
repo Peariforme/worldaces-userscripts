@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.3.1.202612272001
+// @version      1.5.0.202612272022
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -15,7 +15,7 @@
 // FICHIER GÉNÉRÉ par src/lineup-plan/build-userscript.mjs (npm run build:lineup) — ne pas modifier à la main.
 // Contient le moteur public (Worldaces-community/Worldaces-tools : lecture de l'effectif, lineup 5-1, chimie),
 // notre params.json, le modèle de placements, les surcouches d'event (params.boss-battle.json, params.epic-ball.json)
-// et worldaces-lineup-apply 1.14.0 (à désactiver s'il est aussi installé seul).
+// et worldaces-lineup-apply 1.15.0 (à désactiver s'il est aussi installé seul).
 
 // ---- Partie « calcul » (src/lineup-plan/page.ts + moteur public) ----
 function waLineupBundle() {
@@ -47,7 +47,7 @@ function waLineupBundle() {
   ));
 
   var require_heap = __commonJS({
-    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -321,7 +321,7 @@ function waLineupBundle() {
   });
 
   var require_heap2 = __commonJS({
-    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -408,7 +408,7 @@ function waLineupBundle() {
     "Poissons": "Pisces"
   };
   var SIGN_LABELS_FR = Object.fromEntries(
-    Object.entries(SIGN_ALIASES).map(([fr, en]) => [en, fr])
+    Object.entries(SIGN_ALIASES).map(([fr2, en]) => [en, fr2])
   );
   var MATRIX = [
     /* Aries       */
@@ -3928,8 +3928,8 @@ function waLineupBundle() {
     function liberoBand() {
       const keep = opt.liberoKeepTraits ?? [];
       const l1 = starter("Libero"), l2 = input.subs["Libero"];
-      const has = (p) => !!p && p.traits.some((t) => keep.includes(t));
-      if (opt.liberoKeepBand && has(l1) && !has(l2)) return opt.liberoKeepBand;
+      const has2 = (p) => !!p && p.traits.some((t) => keep.includes(t));
+      if (opt.liberoKeepBand && has2(l1) && !has2(l2)) return opt.liberoKeepBand;
       return opt.liberoBand ?? opt.band;
     }
     const plan = {
@@ -4439,8 +4439,108 @@ function waLineupBundle() {
     return { res, notes };
   }
 
+  function servePlayers(plan) {
+    return [.../* @__PURE__ */ new Set([...["1", "2", "3", "4", "5", "6"].map((k) => plan.lineup[k]), ...plan.bench || []])].filter((n) => n && n !== plan.lineup["0"] && n !== plan.secondLibero);
+  }
+
+  var SERVE_RULE = { base: 1, perServe: 0.067, serveRef: 80, marksman: 1.3, minGain: 0.5 };
+  var SERVE_VALUE = { outOfSystem: 0.577, inPlay: 0.34 };
+  var serveValue = ([ace, oos, out]) => ace + SERVE_VALUE.outOfSystem * oos + SERVE_VALUE.inPlay * (100 - ace - oos - out);
+  var has = (p, name) => p.traits.some((t) => t.toLowerCase().replace(/_/g, " ") === name);
+  function chooseServe(p) {
+    const r = SERVE_RULE;
+    const edge = p.est ? serveValue(p.est.float) - serveValue(p.est.topspin) : r.base - r.perServe * (p.serve - r.serveRef) - (has(p, "marksman") ? r.marksman : 0);
+    const float = ["float serve", "hunter"].filter((t) => has(p, t)), meteor = has(p, "meteor serve") ? ["meteor serve"] : [];
+    const min = meteor.length ? 1 : 0, max = float.length ? 99 : 100;
+    const target = edge > 0 ? min : max;
+    const kept = (v) => v === 1 ? meteor : v === 99 ? float : [];
+    const gain = Math.abs(edge) * Math.abs(target - p.natural) / 100;
+    if (gain >= r.minGain) return { value: target, edge, gain, kept: kept(target) };
+    const safe = Math.min(max, Math.max(min, p.natural));
+    return { value: safe === p.natural ? null : safe, edge, gain: 0, kept: safe === p.natural ? [] : kept(safe) };
+  }
+  function planServe(plan, players, natural, estimates = {}) {
+    const rows = [];
+    for (const name of servePlayers(plan)) {
+      const p = players.find((x) => x.fullName === name), serve = Number(p?.SERVE);
+      if (!p || !serve || typeof natural[name] !== "number") continue;
+      const est = estimates[name];
+      const c = chooseServe({ serve, traits: p.traits ?? [], natural: natural[name], est });
+      (plan.serveTendency ?? (plan.serveTendency = {}))[name] = c.value;
+      rows.push({ name, serve, natural: natural[name], ...est ? { est } : {}, ...c });
+    }
+    return rows;
+  }
+  var fr = (n) => n.toFixed(1).replace(".", ",");
+  function serveTable(rows) {
+    if (!rows.length) return "";
+    const setting = (r) => r.value === null ? "naturel (pas d'Override)" : (r.value <= 50 ? `Override Float ${100 - r.value} %` : `Override Topspin ${r.value} %`) + (r.kept.length ? ` (garde ${r.kept.map((t) => t.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ")})` : "");
+    const odds = (o) => o ? o.map(fr).join(" / ") : "fiche pas ouverte";
+    return `
+## Service
+
+Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouvertes dans Tactics ; fiche pas ouverte : r\xE8gle de repli d'apr\xE8s SERVE. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
+
+| Joueur | SERVE | Naturel (0 float, 100 topspin) | Float : xA / xOoS / xO | Topspin : xA / xOoS / xO | R\xE9glage | Gain / 100 services |
+|---|---|---|---|---|---|---|
+` + rows.map((r) => `| ${r.name} | ${r.serve} | ${r.natural} | ${odds(r.est?.float)} | ${odds(r.est?.topspin)} | ${setting(r)} | ${!r.gain ? "-" : "+" + fr(r.gain)} |`).join("\n") + "\n";
+  }
+
+  function parseServeCard(text) {
+    const n = [...text.matchAll(/(\d{1,3}(?:[.,]\d+)?)\s*%/g)].map((m) => Number(m[1].replace(",", ".")));
+    if (n.length !== 6 || !/xOoS/.test(text)) return null;
+    const a = n.slice(0, 3), b = n.slice(3);
+    if ([a, b].some((x) => x[0] + x[1] + x[2] > 100)) return null;
+    const f = text.search(/float/i), t = text.search(/topspin/i);
+    return f >= 0 && t >= 0 && t < f ? { float: b, topspin: a } : { float: a, topspin: b };
+  }
+  function playerInText(text, players) {
+    const found = players.filter((p) => {
+      const last = typeof p.name === "string" ? p.name : p.name?.last ?? "";
+      return last && new RegExp("(?<!\\p{L})" + last.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(text);
+    });
+    return found.length === 1 ? found[0] : found.length ? null : void 0;
+  }
+  function playerOfReact(el) {
+    const k = Object.keys(el).find((x) => x.startsWith("__reactFiber$"));
+    let f = k ? el[k] : null;
+    for (let i = 0; f && i < 40; i++, f = f.return) {
+      const props = f.memoizedProps;
+      if (props && typeof props === "object") {
+        for (const v of Object.values(props)) if (isRosterPlayer(v) && v.id) return v.id;
+      }
+    }
+    return void 0;
+  }
+  function readServeCard(doc, players) {
+    const node = doc.evaluate("//text()[normalize-space()='xOoS']", doc, null, 9, null).singleNodeValue;
+    const label = node?.parentElement;
+    let el = label;
+    while (el && (el.textContent?.match(/\d\s*%/g)?.length ?? 0) < 6) el = el.parentElement;
+    if (!label || !el || el === doc.body) return null;
+    const est = parseServeCard((el.parentElement ?? el).textContent ?? "") ?? parseServeCard(el.textContent ?? "");
+    if (!est) return null;
+    const id = playerOfReact(label);
+    let player = id ? players.find((p) => p.id === id) : void 0;
+    for (; !player && el && el !== doc.body; el = el.parentElement) {
+      const p = playerInText(el.textContent ?? "", players);
+      if (p === null) return null;
+      player = p;
+    }
+    return player ? { player, est } : null;
+  }
+  var STALE_SERVE = 3;
+  function estimatesByName(store, players) {
+    return Object.fromEntries(players.flatMap((p) => {
+      const e = store[p.id ?? ""];
+      return e && Math.abs((p.stats?.serve ?? 0) - e.serve) < STALE_SERVE ? [[fullName(p), { float: e.float, topspin: e.topspin }]] : [];
+    }));
+  }
+
   var API = "https://api.worldaces.site";
   var PAGE = /^\/(events\/lineup|team\/manage\/formation|wnl\/manage\/lineup\/formation)/;
+  var CARDS = /^\/(team\/manage|wnl\/manage)(\/|$)/;
+  var TACTICS = /^\/(team\/manage|wnl\/manage\/lineup)\/tactics/;
   var FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
   function lineupIds(tactics) {
     const l = tactics?.lineup ?? {};
@@ -4498,12 +4598,14 @@ function waLineupBundle() {
       if (out.length) notes.push("laiss\xE9s de c\xF4t\xE9 : " + out.join(", ") + ".");
       if (unknown.length) notes.push("\u26A0\uFE0F joueurs \xE0 laisser de c\xF4t\xE9 introuvables : " + unknown.join(", ") + ".");
       const p = res.plan;
+      const serves = job.serve && !job.event ? planServe(p, players, job.serve, job.serveEst) : [];
       return {
         planText: JSON.stringify(res.plan),
-        markdown: planMarkdown(res, (job.mode === "training" ? "Plan d'entra\xEEnement \u2014 " : "Plan de lineup \u2014 ") + job.label),
+        markdown: planMarkdown(res, (job.mode === "training" ? "Plan d'entra\xEEnement \u2014 " : "Plan de lineup \u2014 ") + job.label) + serveTable(serves),
         notes,
         lineup: p.lineup,
         squad: [...Object.values(p.lineup), ...p.bench, ...p.secondLibero ? [p.secondLibero] : []],
+        servers: serves.map((r) => r.name),
         ...overlay ? { event: overlay.event } : {}
       };
     } catch (err) {
@@ -4536,8 +4638,15 @@ function waLineupBundle() {
     const OUT = "wa-training-out";
     let outs = {};
     const KEEP = "wa-lineup-report";
+    let servers = {};
     try {
-      ({ status, report, csv } = { status, report, csv, ...JSON.parse(sessionStorage.getItem(KEEP) ?? "{}") });
+      ({ status, report, csv, servers } = { status, report, csv, servers, ...JSON.parse(sessionStorage.getItem(KEEP) ?? "{}") });
+    } catch {
+    }
+    const EST = "wa-serve-estimates";
+    let estimates = {};
+    try {
+      estimates = JSON.parse(localStorage.getItem(EST) ?? "{}") ?? {};
     } catch {
     }
     try {
@@ -4572,6 +4681,27 @@ function waLineupBundle() {
         return t;
       });
     };
+    const everyone = (s) => [...s.roster, ...s.academy];
+    function readCard() {
+      const teams = [...squads.values()].filter((s) => s.team);
+      const card = teams.length ? readServeCard(document, teams.flatMap(everyone).filter((p, i, a) => a.findIndex((q) => q.id === p.id) === i)) : null;
+      if (!card?.player.id) return;
+      const { id } = card.player, old = estimates[id], serve = card.player.stats?.serve ?? 0;
+      if (old && old.serve === serve && String([old.float, old.topspin]) === String([card.est.float, card.est.topspin])) return;
+      estimates[id] = { ...card.est, serve, at: Date.now() };
+      try {
+        localStorage.setItem(EST, JSON.stringify(estimates));
+      } catch {
+      }
+      refresh();
+      dock?.toast("\u2713 Service lu : " + fullName(card.player));
+    }
+    function serveNote2(s) {
+      const list = servers[s.key];
+      if (!list?.length) return "";
+      const known = estimatesByName(estimates, everyone(s)), missing = list.filter((n) => !known[n]);
+      return missing.length ? `Service : fiches lues ${list.length - missing.length} / ${list.length}. \xC0 ouvrir dans Tactics, puis recalculer : ${missing.join(", ")}.` : `Service : fiches des ${list.length} serveurs lues.`;
+    }
     function run(s, mode) {
       const t0 = Date.now();
       const training = mode === "training";
@@ -4583,7 +4713,9 @@ function waLineupBundle() {
         label: s.label,
         event: s.key.startsWith("event:"),
         mode,
-        out: training ? outs[s.key] : ""
+        out: training ? outs[s.key] : "",
+        serve: Object.fromEntries([...s.roster, ...s.academy].flatMap((p) => typeof p.serveTendency === "number" ? [[fullName(p), p.serveTendency]] : [])),
+        serveEst: estimatesByName(estimates, everyone(s))
       };
       return new Promise((ok) => {
         const finish = (out, where) => ok({
@@ -4638,6 +4770,7 @@ function waLineupBundle() {
       Promise.resolve().then(() => run(s, "best")).then(({ out, lines, csv: c, injured }) => {
         if ("error" in out) throw new Error(out.error);
         csv = c;
+        servers[s.key] = out.servers ?? [];
         report = lines.join("\n") + "\n\n" + out.markdown;
         status = "\u2713 Plan calcul\xE9 : " + seven(out.lineup) + (out.event ? " \xB7 event " + out.event : "") + (injured ? " \xB7 " + injured + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB.";
         window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: out.planText }));
@@ -4651,10 +4784,11 @@ function waLineupBundle() {
         if ("error" in b.out) throw new Error(b.out.error);
         if ("error" in t.out) throw new Error(t.out.error);
         csv = b.csv;
+        servers[s.key] = [.../* @__PURE__ */ new Set([...b.out.servers ?? [], ...t.out.servers ?? []])];
         report = [b, t].map((x) => x.lines.join("\n") + "\n\n" + x.out.markdown).join("\n\n---\n\n");
         status = ["Base : " + seven(b.out.lineup), "Entra\xEEnement : " + seven(t.out.lineup), ...youngNote(s, t.out.squad)].join("\n");
         try {
-          sessionStorage.setItem(KEEP, JSON.stringify({ status, report, csv }));
+          sessionStorage.setItem(KEEP, JSON.stringify({ status, report, csv, servers }));
         } catch {
         }
         refresh();
@@ -4727,13 +4861,16 @@ function waLineupBundle() {
       }
       if (!dock || !info || !btns || !panel || !pre || !bDetail) return;
       const onPage = PAGE.test(location.pathname);
-      dock.show(onPage);
+      dock.show(onPage || TACTICS.test(location.pathname));
       const list = [...squads.values()].sort((a, b) => b.at - a.at);
-      info.textContent = (list.length ? "" : "Effectif pas encore charg\xE9 (recharge la page si besoin).") + (status ? (list.length ? "" : "\n") + status : "");
-      info.style.display = info.textContent ? "block" : "none";
       const wnl = /^\/wnl\//.test(location.pathname);
       const here = list.filter((s) => s.team && !/^\/events\//.test(location.pathname) && s.team.club !== wnl);
       const shown = here.length ? here : list;
+      const service = here.map(serveNote2).filter(Boolean);
+      if (!onPage && !service.length) service.push("Service : calcule d'abord un plan dans Formation, puis ouvre ici la fiche des serveurs qu'il cite.");
+      info.textContent = [...list.length ? [] : ["Effectif pas encore charg\xE9 (recharge la page si besoin)."], ...status && onPage ? [status] : [], ...service].join("\n");
+      info.style.display = info.textContent ? "block" : "none";
+      btns.style.display = onPage ? "flex" : "none";
       const shownKey = shown.map((s) => s.key + s.at).join("|");
       if (shownKey !== btnsKey) {
         btnsKey = shownKey;
@@ -4772,6 +4909,12 @@ function waLineupBundle() {
         refresh();
       }
     }, 500);
+    setInterval(() => {
+      if (CARDS.test(location.pathname)) try {
+        readCard();
+      } catch {
+      }
+    }, 1e3);
     document.addEventListener("DOMContentLoaded", refresh);
   }
 
@@ -4794,7 +4937,7 @@ function waLineupBundle() {
 }
 waLineupBundle();
 
-// ---- Partie « application » : worldaces-lineup-apply 1.14.0 ----
+// ---- Partie « application » : worldaces-lineup-apply 1.15.0 ----
 
 // Navigateurs : Violentmonkey lit @inject-into page, Tampermonkey (Chrome) lit @sandbox raw ;
 // les deux font tourner le script DANS la page (nécessaire : Response, JSON et React de la page).
@@ -4812,6 +4955,8 @@ waLineupBundle();
 // receive {rot: {zone: bool}}, receiveByPlayer {rot: {nom: bool}},
 // blocking {phase: {rot: {zone: bool}}}, blockingPreferences [{rotation, noBlock {phase: [noms]}, commit {nom: poste adverse}}]
 // (contre engagé, v1.14 : porté par le plan ou ajouté dans le panneau, section « Contre engagé »),
+// serveTendency {nom: 0 float … 100 topspin, null = Override décoché} (service, v1.15, calculé par le
+// tout-en-un ; un joueur que le plan ne cite pas garde son réglage du jeu),
 // positions {coords, attackContact, liberoCoords} (placements par phase → rotation → zone).
 //
 // Fonctionnement : armé, le script recharge la page et place le plan dans la config que la
@@ -4930,6 +5075,7 @@ waLineupBundle();
         return x;
       });
     }
+    if (p.serveTendency) r.serveTendency = byId(p.serveTendency);
     if (p.receiveByPlayer) r.receiveByPlayer = Object.fromEntries(Object.entries(p.receiveByPlayer).map(([rot, m]) => [rot, byId(m)]));
     if (p.blockingPreferences) {
       r.blockingPreferences = p.blockingPreferences.map((b) => ({
@@ -4994,6 +5140,8 @@ waLineupBundle();
         for (const [rot, m] of Object.entries(byRot)) bp.blocking[ph][rot] = Object.assign({}, bp.blocking[ph][rot], m);
       }
     }
+    // Service (onglet Tactics, « Override ») : joueur absent = tendance naturelle.
+    if (r.serveTendency) bp.serveTendency = Object.fromEntries(Object.entries(Object.assign({}, bp.serveTendency, r.serveTendency)).filter(([, v]) => v !== null));
     c.basePositions = bp;
     if (r.blockingPreferences) c.blockingPreferences = r.blockingPreferences;
     // Priorités : celles du plan, sinon remise à zéro (celles de l'ancienne lineup n'ont plus de sens).
@@ -5689,7 +5837,7 @@ waLineupBundle();
       txt += 'plan prêt : ' + ['0', '1', '2', '3', '4', '5', '6'].map((k) => k + ' ' + (names.get(resolved.slots[k]) || '?').split(' ').slice(-1)[0]).join(', ') +
         ' · banc ' + resolved.bench.length + (resolved.injuryReplacements ? ' · blessures ' + resolved.injuryReplacements.length + (resolved.liberoInjury ? '+L' : '') : '') +
         (resolved.offensivePreferences ? ' · priorités R1-R' + resolved.offensivePreferences.length : '') +
-        (resolved.raw.receive ? ' · réception' : '') + (resolved.blockingPreferences ? ' · contre' : '');
+        (resolved.raw.receive ? ' · réception' : '') + (resolved.blockingPreferences ? ' · contre' : '') + (resolved.serveTendency ? ' · service' : '');
     } else txt += 'plan incomplet : ' + problems.slice(0, 4).join(' ; ');
     if (status) txt += '\n' + status;
     info.textContent = txt;

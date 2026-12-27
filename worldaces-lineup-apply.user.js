@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – appliquer une lineup
 // @namespace    peariforme.worldaces
-// @version      1.14.0.202612271140
+// @version      1.15.0.202612271958
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-apply.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-apply.user.js
 // @description  Charge un plan de lineup complet (généré par src/lineup-plan) dans l'écran de formation : la page affiche le plan comme s'il était enregistré, tu vérifies, puis tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -28,6 +28,8 @@
 // receive {rot: {zone: bool}}, receiveByPlayer {rot: {nom: bool}},
 // blocking {phase: {rot: {zone: bool}}}, blockingPreferences [{rotation, noBlock {phase: [noms]}, commit {nom: poste adverse}}]
 // (contre engagé, v1.14 : porté par le plan ou ajouté dans le panneau, section « Contre engagé »),
+// serveTendency {nom: 0 float … 100 topspin, null = Override décoché} (service, v1.15, calculé par le
+// tout-en-un ; un joueur que le plan ne cite pas garde son réglage du jeu),
 // positions {coords, attackContact, liberoCoords} (placements par phase → rotation → zone).
 //
 // Fonctionnement : armé, le script recharge la page et place le plan dans la config que la
@@ -146,6 +148,7 @@
         return x;
       });
     }
+    if (p.serveTendency) r.serveTendency = byId(p.serveTendency);
     if (p.receiveByPlayer) r.receiveByPlayer = Object.fromEntries(Object.entries(p.receiveByPlayer).map(([rot, m]) => [rot, byId(m)]));
     if (p.blockingPreferences) {
       r.blockingPreferences = p.blockingPreferences.map((b) => ({
@@ -210,6 +213,8 @@
         for (const [rot, m] of Object.entries(byRot)) bp.blocking[ph][rot] = Object.assign({}, bp.blocking[ph][rot], m);
       }
     }
+    // Service (onglet Tactics, « Override ») : joueur absent = tendance naturelle.
+    if (r.serveTendency) bp.serveTendency = Object.fromEntries(Object.entries(Object.assign({}, bp.serveTendency, r.serveTendency)).filter(([, v]) => v !== null));
     c.basePositions = bp;
     if (r.blockingPreferences) c.blockingPreferences = r.blockingPreferences;
     // Priorités : celles du plan, sinon remise à zéro (celles de l'ancienne lineup n'ont plus de sens).
@@ -905,7 +910,7 @@
       txt += 'plan prêt : ' + ['0', '1', '2', '3', '4', '5', '6'].map((k) => k + ' ' + (names.get(resolved.slots[k]) || '?').split(' ').slice(-1)[0]).join(', ') +
         ' · banc ' + resolved.bench.length + (resolved.injuryReplacements ? ' · blessures ' + resolved.injuryReplacements.length + (resolved.liberoInjury ? '+L' : '') : '') +
         (resolved.offensivePreferences ? ' · priorités R1-R' + resolved.offensivePreferences.length : '') +
-        (resolved.raw.receive ? ' · réception' : '') + (resolved.blockingPreferences ? ' · contre' : '');
+        (resolved.raw.receive ? ' · réception' : '') + (resolved.blockingPreferences ? ' · contre' : '') + (resolved.serveTendency ? ' · service' : '');
     } else txt += 'plan incomplet : ' + problems.slice(0, 4).join(' ; ');
     if (status) txt += '\n' + status;
     info.textContent = txt;
