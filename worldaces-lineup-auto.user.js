@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.5.0.202612272022
+// @version      1.6.0.202612272104
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -47,7 +47,7 @@ function waLineupBundle() {
   ));
 
   var require_heap = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -321,7 +321,7 @@ function waLineupBundle() {
   });
 
   var require_heap2 = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -4247,10 +4247,8 @@ function waLineupBundle() {
   var ASSUMPTIONS = {
     /** Durée d'une saison (un an d'âge) : millésime des recrues 24 le 25/11, 28 le 22/12. */
     seasonDays: 7,
-    /** Pièces par recrue : une seule observation directe (10 recrues, 1 010 → 75 pièces). */
+    /** Pièces par recrue (Richard, 26/12/2026). La revente des recrues renvoyées n'est pas comptée. */
     pullCost: 100,
-    /** Recrues par Mythic : compteurs observés, 4 Mythic au moins en 195 recrues. */
-    pullsPerMythic: 45,
     /** Points de sous-stats gagnés par saison par un joueur qui joue (PEA, CHO : 14 à 25). */
     growthPerSeason: 20,
     /** Somme des 18 sous-stats que 95 % des joueurs de la rareté ne dépassent pas (Special : maximum vu). */
@@ -4439,6 +4437,17 @@ function waLineupBundle() {
     return { res, notes };
   }
 
+  var CANDIDATES_PATH = "/team/manage/academy/candidates";
+  function withCandidates(st, data) {
+    const ids = data?.playerIds;
+    if (!Array.isArray(ids) || !ids.every((x) => typeof x === "string") || !st.club?.room) return st;
+    return { ...st, pending: { team: st.club.id, closed: st.club.young.filter((id) => !ids.includes(id)) } };
+  }
+  function withClub(st, club) {
+    const add = st.pending?.team === club.id ? st.pending.closed : [];
+    return { club, closed: [.../* @__PURE__ */ new Set([...st.closed, ...add])] };
+  }
+
   function servePlayers(plan) {
     return [.../* @__PURE__ */ new Set([...["1", "2", "3", "4", "5", "6"].map((k) => plan.lineup[k]), ...plan.bench || []])].filter((n) => n && n !== plan.lineup["0"] && n !== plan.secondLibero);
   }
@@ -4542,10 +4551,6 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
   var CARDS = /^\/(team\/manage|wnl\/manage)(\/|$)/;
   var TACTICS = /^\/(team\/manage|wnl\/manage\/lineup)\/tactics/;
   var FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
-  function lineupIds(tactics) {
-    const l = tactics?.lineup ?? {};
-    return [...["0", "1", "2", "3", "4", "5", "6"].map((k) => l[k]), ...Array.isArray(l.bench) ? l.bench : [], tactics?.secondLibero].filter((x) => typeof x === "string");
-  }
   function findSquads(data, path) {
     const out = [];
     const at = Date.now();
@@ -4565,6 +4570,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
       }
       if (Array.isArray(v.roster) && v.tactics && typeof v.tactics === "object") {
         const roster = v.roster.filter(isRosterPlayer);
+        const configs = JSON.stringify([v.tactics, ...(data?.lineupPresets ?? []).map((p) => p?.config)]);
         if (roster.length >= 7) out.push({
           key: "team:" + (v.id ?? v.name),
           label: String(v.name ?? "\xE9quipe"),
@@ -4574,7 +4580,10 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
           ...typeof v.id === "string" ? { team: {
             id: v.id,
             club: !!data?.scout,
-            used: new Set([v.tactics, ...(data?.lineupPresets ?? []).map((p) => p?.config)].flatMap(lineupIds))
+            academyRoom: academy.length < Number(data?.academy?.capacity ?? 0),
+            // Cité n'importe où dans une config, réserve de blessure comprise : ça suffit à fermer l'Academy
+            // (CHO, 27/12/2026 : Harto, seulement réserve dans Base, n'est plus dans la liste des éligibles).
+            used: new Set(roster.map((p) => p.id ?? "").filter((id) => id && configs.includes(id)))
           } } : {}
         });
         return;
@@ -4594,7 +4603,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         overlays2,
         job.event ? raritiesOf(players.map((p2) => p2.rarity)) : []
       );
-      const { res, notes } = computePlan(e, players, withPageTimeLimit(params), overlay, {}, positions, job.mode);
+      const { res, notes, kept, aligned } = computeForAcademy(job.young ?? [], job.mode ?? "best", (without, mode) => computePlan(e, players.filter((p2) => !without.has(p2.fullName)), withPageTimeLimit(params), overlay, {}, positions, mode));
       if (out.length) notes.push("laiss\xE9s de c\xF4t\xE9 : " + out.join(", ") + ".");
       if (unknown.length) notes.push("\u26A0\uFE0F joueurs \xE0 laisser de c\xF4t\xE9 introuvables : " + unknown.join(", ") + ".");
       const p = res.plan;
@@ -4606,16 +4615,46 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         lineup: p.lineup,
         squad: [...Object.values(p.lineup), ...p.bench, ...p.secondLibero ? [p.secondLibero] : []],
         servers: serves.map((r) => r.name),
+        kept,
+        aligned,
         ...overlay ? { event: overlay.event } : {}
       };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
   }
-  function youngNote(s, squad) {
-    if (!s.team?.club) return [];
-    const young = s.roster.filter((p) => (p.age ?? 99) <= 20 && squad.includes(fullName(p)) && !s.team?.used.has(p.id ?? ""));
-    return young.length ? ["\u26A0\uFE0F 20 ans ou moins et dans aucun de tes presets actuels : " + young.map((p) => `${fullName(p)} (${p.age})`).join(", ") + ". S'ils n'ont jamais jou\xE9, une lineup leur ferme l'Academy : \xE9carte ceux que tu veux y envoyer."] : [];
+  var ACADEMY_MAX_AGE = 20;
+  function youngCandidates(s, closed = []) {
+    return s.team?.club ? s.roster.filter((p) => (p.age ?? 99) <= ACADEMY_MAX_AGE && !s.team?.used.has(p.id ?? "") && !closed.includes(p.id ?? "")) : [];
+  }
+  function mainPlayers(plan) {
+    return /* @__PURE__ */ new Set([...Object.values(plan.lineup), ...plan.designatedSubs.filter((d) => !plan.designatedSetters.includes(d.starter)).map((d) => d.bench)]);
+  }
+  function computeForAcademy(young, mode, compute) {
+    const without = /* @__PURE__ */ new Set();
+    const settle = (m) => {
+      for (; ; ) {
+        const r3 = compute(without, m);
+        const main = mainPlayers(r3.res.plan);
+        const text = JSON.stringify(r3.res.plan);
+        const inPlan = young.filter((n) => !without.has(n) && text.includes(JSON.stringify(n)));
+        const bad = inPlan.filter((n) => !main.has(n));
+        if (!bad.length) return { ...r3, aligned: inPlan };
+        for (const n of bad) without.add(n);
+      }
+    };
+    if (mode === "training" && young.length) {
+      const good = new Set(settle("best").aligned);
+      for (const n of young) if (!good.has(n)) without.add(n);
+    }
+    const r = settle(mode);
+    return { ...r, kept: young.filter((n) => !r.aligned.includes(n)) };
+  }
+  function youngNotes(kept, aligned) {
+    return [
+      ...aligned.length ? ["\u26A0\uFE0F Jeunes align\xE9s (titulaires ou rempla\xE7ants) : " + aligned.join(", ") + ". Enregistrer ce plan leur ferme l'Academy ; pour les y garder, mets leur nom dans \xAB Academy : \xE0 ne pas aligner \xBB et recalcule."] : [],
+      ...kept.length ? ["\u{1F393} Hors du plan, gard\xE9s pour l'Academy : " + kept.join(", ") + " (s'ils sont encore \xE9ligibles : liste relue chaque fois que tu ouvres la page Academy du jeu, puis reviens ici)."] : []
+    ];
   }
   function workerMain(e, params, overlays2 = [], positions) {
     const g = globalThis;
@@ -4653,13 +4692,45 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
       outs = JSON.parse(localStorage.getItem(OUT) ?? "{}") ?? {};
     } catch {
     }
+    const YOUNG = "wa-academy-out";
+    let academyOut = {};
+    try {
+      academyOut = JSON.parse(localStorage.getItem(YOUNG) ?? "{}") ?? {};
+    } catch {
+    }
+    const ACADEMY = "wa-academy-state";
+    let academyState = { closed: [] };
+    try {
+      const a = JSON.parse(localStorage.getItem(ACADEMY) ?? "null");
+      if (Array.isArray(a?.closed)) academyState = a;
+    } catch {
+    }
+    function setAcademy(st) {
+      academyState = st;
+      try {
+        localStorage.setItem(ACADEMY, JSON.stringify(st));
+      } catch {
+      }
+    }
     function onResponse(url, get) {
       if (typeof url !== "string" || url.indexOf(API) !== 0) return;
       const path = url.slice(API.length).split("?")[0];
       if (FORBIDDEN.test(path)) return;
       try {
-        const found = findSquads(get(), path);
-        for (const s of found) squads.set(s.key, s);
+        const data = get();
+        if (path === CANDIDATES_PATH) {
+          setAcademy(withCandidates(academyState, data));
+          return;
+        }
+        const found = findSquads(data, path);
+        for (const s of found) {
+          squads.set(s.key, s);
+          if (s.team?.club) setAcademy(withClub(academyState, {
+            id: s.team.id,
+            room: !!s.team.academyRoom,
+            young: s.roster.filter((p) => p.id && (p.age ?? 99) <= ACADEMY_MAX_AGE).map((p) => p.id)
+          }));
+        }
         if (found.length) refresh();
       } catch {
       }
@@ -4713,7 +4784,8 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         label: s.label,
         event: s.key.startsWith("event:"),
         mode,
-        out: training ? outs[s.key] : "",
+        out: [training ? outs[s.key] : "", academyOut[s.key]].filter(Boolean).join(", "),
+        young: youngCandidates(s, academyState.closed).map(fullName),
         serve: Object.fromEntries([...s.roster, ...s.academy].flatMap((p) => typeof p.serveTendency === "number" ? [[fullName(p), p.serveTendency]] : [])),
         serveEst: estimatesByName(estimates, everyone(s))
       };
@@ -4725,7 +4797,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
           lines: "error" in out ? [] : [
             `${r.count} joueurs lus (${s.label})` + (r.injured.length ? ` ; bless\xE9s \xE9cart\xE9s : ${r.injured.map((x) => `${x.name} (jusqu'\xE0 ${new Date(x.until).toLocaleString()})`).join(", ")}` : ""),
             ...out.notes,
-            ...training ? youngNote(s, out.squad) : [],
+            ...youngNotes(out.kept, out.aligned),
             `calcul en ${((Date.now() - t0) / 1e3).toFixed(1)} s ${where} (recherche de la chimie limit\xE9e \xE0 ${PAGE_SYNERGY_LIMIT_SEC} s).`
           ]
         });
@@ -4772,7 +4844,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         csv = c;
         servers[s.key] = out.servers ?? [];
         report = lines.join("\n") + "\n\n" + out.markdown;
-        status = "\u2713 Plan calcul\xE9 : " + seven(out.lineup) + (out.event ? " \xB7 event " + out.event : "") + (injured ? " \xB7 " + injured + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB.";
+        status = "\u2713 Plan calcul\xE9 : " + seven(out.lineup) + (out.event ? " \xB7 event " + out.event : "") + (injured ? " \xB7 " + injured + " bless\xE9(s) \xE9cart\xE9(s)" : "") + ". V\xE9rifie le d\xE9tail, puis \xAB Charger le plan dans l'\xE9cran \xBB." + youngNotes(out.kept, out.aligned).map((n) => "\n" + n).join("");
         window.dispatchEvent(new CustomEvent("wa-apply-plan", { detail: out.planText }));
         refresh();
       }).catch(failed);
@@ -4786,7 +4858,7 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         csv = b.csv;
         servers[s.key] = [.../* @__PURE__ */ new Set([...b.out.servers ?? [], ...t.out.servers ?? []])];
         report = [b, t].map((x) => x.lines.join("\n") + "\n\n" + x.out.markdown).join("\n\n---\n\n");
-        status = ["Base : " + seven(b.out.lineup), "Entra\xEEnement : " + seven(t.out.lineup), ...youngNote(s, t.out.squad)].join("\n");
+        status = ["Base : " + seven(b.out.lineup), "Entra\xEEnement : " + seven(t.out.lineup), ...youngNotes(b.out.kept.filter((n) => t.out.kept.includes(n)), [.../* @__PURE__ */ new Set([...b.out.aligned, ...t.out.aligned])])].join("\n");
         try {
           sessionStorage.setItem(KEEP, JSON.stringify({ status, report, csv, servers }));
         } catch {
@@ -4877,22 +4949,28 @@ Choix d'apr\xE8s les estimations du jeu (xA / xOoS / xO) lues sur les fiches ouv
         btns.replaceChildren(...shown.flatMap((s) => {
           const size = " (" + s.roster.length + (s.academy.length ? " + " + s.academy.length + " acad\xE9mie" : "") + ")";
           if (!s.team) return [mkBtn("\u2699 Calculer le plan : " + s.label + size, "#7a3fd0", () => compute(s))];
-          const out = document.createElement("input");
-          out.placeholder = "Entra\xEEnement : \xE0 laisser de c\xF4t\xE9 (noms, virgules)";
-          out.setAttribute("aria-label", "Joueurs \xE0 laisser de c\xF4t\xE9 \xE0 l'entra\xEEnement");
-          out.value = outs[s.key] ?? "";
-          out.style.cssText = "padding:8px;border:1px solid #666;border-radius:8px;background:#fff;color:#000;font:13px sans-serif";
-          for (const ev of ["keydown", "keyup", "keypress", "input", "paste"]) out.addEventListener(ev, (x) => x.stopPropagation());
-          out.onchange = () => {
-            outs[s.key] = out.value;
-            try {
-              localStorage.setItem(OUT, JSON.stringify(outs));
-            } catch {
-            }
+          const field = (store, key2, placeholder, label) => {
+            const f = document.createElement("input");
+            f.placeholder = placeholder;
+            f.setAttribute("aria-label", label);
+            f.value = store[s.key] ?? "";
+            f.style.cssText = "padding:8px;border:1px solid #666;border-radius:8px;background:#fff;color:#000;font:13px sans-serif";
+            for (const ev of ["keydown", "keyup", "keypress", "input", "paste"]) f.addEventListener(ev, (x) => x.stopPropagation());
+            f.onchange = () => {
+              store[s.key] = f.value;
+              try {
+                localStorage.setItem(key2, JSON.stringify(store));
+              } catch {
+              }
+            };
+            return f;
           };
+          const out = field(outs, OUT, "Entra\xEEnement : \xE0 laisser de c\xF4t\xE9 (noms, virgules)", "Joueurs \xE0 laisser de c\xF4t\xE9 \xE0 l'entra\xEEnement");
+          const young = s.team.club ? [field(academyOut, YOUNG, "Academy : \xE0 ne pas aligner (noms, virgules)", "Joueurs \xE0 ne jamais aligner, gard\xE9s pour l'Academy")] : [];
           return [
             mkBtn("\u27F3 Mettre \xE0 jour Base et Entra\xEEnement : " + s.label, "#2a9d55", () => updatePresets(s)),
             out,
+            ...young,
             mkBtn("\u2699 Calculer le plan : " + s.label + size, "#7a3fd0", () => compute(s))
           ];
         }));
