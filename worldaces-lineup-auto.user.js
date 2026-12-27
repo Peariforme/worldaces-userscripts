@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.3.0.202612271140
+// @version      1.3.1.202612272001
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -47,7 +47,7 @@ function waLineupBundle() {
   ));
 
   var require_heap = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -321,7 +321,7 @@ function waLineupBundle() {
   });
 
   var require_heap2 = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../worldaces-community/worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -4099,6 +4099,20 @@ function waLineupBundle() {
     return trait;
   }
 
+  var IMPOSED_ROLES = {
+    // PEA, 27/12/2026 : libéro ou OH à égalité pour le moteur (870,6 contre 869,3), OH en match.
+    "Basilia Catarsi": "outsideHitter"
+  };
+  function imposeRoles(rankings, imposed = IMPOSED_ROLES) {
+    const applied = Object.keys(imposed).filter((name) => rankings[imposed[name]]?.some((s) => s.player.fullName === name));
+    if (!applied.length) return { rankings, applied };
+    const out = {};
+    for (const role of Object.keys(rankings)) {
+      out[role] = rankings[role].filter((s) => !applied.includes(s.player.fullName) || imposed[s.player.fullName] === role);
+    }
+    return { rankings: out, applied };
+  }
+
   var gameCode = (s) => String(s).trim().toUpperCase().replace(/[\s'-]+/g, "_");
   var WISHLIST_EXCLUDED_TRAITS = ["Meteor Serve", "Float Serve", "Hunter", "True Leader", "Tenacious", "Overachiever", "Crafty"];
   var EXCLUDED_CODES = new Set(WISHLIST_EXCLUDED_TRAITS.map((t) => gameCode(t)));
@@ -4319,6 +4333,7 @@ function waLineupBundle() {
     "Opposite Hitter": "OPPOSITE_HITTER",
     "Libero": "LIBERO"
   };
+  var ROLE_LABEL = { setter: "passeur", outsideHitter: "OH", middleBlocker: "central", oppositeHitter: "opposite", libero: "lib\xE9ro" };
   var SUB_PAIRS = [["Front Outside Hitter", "Back Outside Hitter"], ["Front Middle Blocker", "Back Middle Blocker"]];
   var VIGOROUS_STAMINA = 10;
   function endurance(p) {
@@ -4367,7 +4382,9 @@ function waLineupBundle() {
     const training = mode === "training";
     const pool = training ? players.filter((p) => p.position !== "Academy") : e.analyzeAvailability(players, prm).pool;
     const today = e.rankAll(pool, prm);
-    const lb = new e.LineupBuilder(training ? trainingRankings(e.rankAll, pool, prm) : today);
+    const imposed = training || overlay ? { rankings: today, applied: [] } : imposeRoles(today);
+    for (const name of imposed.applied) notes.push(`poste impos\xE9 : ${name} (${ROLE_LABEL[IMPOSED_ROLES[name]] ?? IMPOSED_ROLES[name]}).`);
+    const lb = new e.LineupBuilder(training ? trainingRankings(e.rankAll, pool, prm) : imposed.rankings);
     const { lineup } = lb.buildFiveOneLineup();
     const subSlots = e.LineupBuilder.getFiveOneSubSlots();
     const subs = lb.getSubstitutes(lineup, subSlots);
