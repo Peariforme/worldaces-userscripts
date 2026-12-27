@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – wishlist de recrutement
 // @namespace    peariforme.worldaces
-// @version      1.4.1.202612272015
+// @version      1.5.0.202612272023
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @description  Sur la page de recrutement : calcule la wishlist conseillée (3 rôles, 3 traits, 3 signes ; moteur public + nos params) à partir de l'effectif déjà chargé par la page, et remplit le formulaire au clic ; tu vérifies et tu cliques toi-même sur Save. Aucune requête vers le site, aucun en-tête lu.
@@ -16,6 +16,7 @@
 // Contient le moteur public (Worldaces-community/Worldaces-tools : lecture de l'effectif, lineup 5-1, recrutement)
 // et notre params.json.
 
+function waWishlistBundle() {
 (() => {
   var __create = Object.create;
   var __defProp = Object.defineProperty;
@@ -323,13 +324,6 @@
     }
   });
 
-  var ROLE_LABELS = {
-    setter: "Setter",
-    outsideHitter: "Outside Hitter (OH)",
-    middleBlocker: "Middle Blocker (MB)",
-    oppositeHitter: "Opposite Hitter (OP)",
-    libero: "Libero"
-  };
   var ROLE_GAME_NAMES = {
     setter: ["Setter"],
     outsideHitter: ["Outside Hitter"],
@@ -357,7 +351,6 @@
     "stamina",
     "reflex"
   ];
-  var COMPOSITE_STATS = ["ATTACK", "SETTING", "RECEPTION", "SERVE", "BLOCK", "STAMINA"];
   var ALL_TRAITS = [
     "Master Mind",
     "Moving Wall",
@@ -864,17 +857,17 @@
   }
   var TRAIT_STACKS = [];
   function stackedTraitSum(bonuses) {
-    let sum = 0;
+    let sum2 = 0;
     const grouped = /* @__PURE__ */ new Set();
     for (const g of TRAIT_STACKS) {
       const vals = bonuses.filter(([t]) => g.traits.includes(t)).map(([t, b]) => {
         grouped.add(t);
         return b;
       }).sort((a, b) => b - a);
-      vals.forEach((b, i) => sum += i === 0 ? b : b * g.factor);
+      vals.forEach((b, i) => sum2 += i === 0 ? b : b * g.factor);
     }
-    for (const [t, b] of bonuses) if (!grouped.has(t)) sum += b;
-    return sum;
+    for (const [t, b] of bonuses) if (!grouped.has(t)) sum2 += b;
+    return sum2;
   }
   function applyEvent(params, event) {
     if (!event) {
@@ -989,10 +982,10 @@
   function idealScore(config) {
     const weightSum = Object.values(config.statsWeights).reduce((a, b) => a + b, 0) || 1;
     const statScore = Object.values(config.statsWeights).reduce(
-      (sum, w) => sum + 99 * (w / weightSum),
+      (sum2, w) => sum2 + 99 * (w / weightSum),
       0
     );
-    const traitScore = nonRedundantBonuses(config.traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((sum, b) => sum + b, 0);
+    const traitScore = nonRedundantBonuses(config.traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((sum2, b) => sum2 + b, 0);
     const signScore = Math.max(0, ...Object.values(config.signBonuses ?? {}));
     return statScore + traitScore + signScore;
   }
@@ -2047,14 +2040,14 @@
       const benchChem = (S2, B) => {
         const sig = sigOf(S2);
         const c0 = chemOfSigs(sig);
-        let sum = 0;
+        let sum2 = 0;
         for (const i of subOrder) {
           const j = subSlotOf.get(i);
           const sub = j === void 0 ? null : B[j];
           if (S2[i] && sub) sig[i] = signIndex(sub.player.sign);
-          sum += chemOfSigs(sig);
+          sum2 += chemOfSigs(sig);
         }
-        return subOrder.length ? lambda * (sum / subOrder.length - c0) : 0;
+        return subOrder.length ? lambda * (sum2 / subOrder.length - c0) : 0;
       };
       const assign = (used2, starterSlots) => {
         const cols = [];
@@ -2581,61 +2574,6 @@
     return { pool, academy, declining, retiring };
   }
 
-  function analyzeWeaknesses(starterPlayers, allRankings, lineup, params, roleLabels) {
-    const roleWeaknesses = [];
-    const starterSlotsByRole = {
-      setter: ["Setter"],
-      libero: ["Libero"],
-      outsideHitter: ["Front Outside Hitter", "Back Outside Hitter"],
-      middleBlocker: ["Front Middle Blocker", "Back Middle Blocker"],
-      oppositeHitter: ["Opposite"]
-    };
-    function starterEntriesForRole(role) {
-      return (starterSlotsByRole[role] || []).map((slot) => lineup[slot]).filter((entry) => !!entry);
-    }
-    const realRoles = Object.keys(params.roles);
-    for (const roleName of realRoles) {
-      const config = params.roles[roleName];
-      const starters = starterEntriesForRole(roleName);
-      const ranked = allRankings[roleName];
-      if (starters.length === 0 && (ranked.length === 0 || !ranked[0])) {
-        continue;
-      }
-      const starter = starters.length ? starters.reduce(
-        (worst, candidate) => candidate.score < worst.score ? candidate : worst,
-        starters[0]
-      ) : ranked[0];
-      const compositeSet = new Set(COMPOSITE_STATS);
-      const statContribs = Object.entries(config.statsWeights).filter(([stat, weight]) => weight > 0 && !compositeSet.has(stat)).map(([stat, weight]) => {
-        const val = starter.player[stat] ?? 0;
-        return { stat, val, weakness: weight * (99 - val) };
-      });
-      statContribs.sort((a, b) => b.weakness - a.weakness);
-      const topNormalized = Math.min(100, starter.score);
-      const gapFromIdeal = Math.max(0, 100 - topNormalized);
-      roleWeaknesses.push({
-        role: roleName,
-        label: roleLabels[roleName],
-        topScore: starter.score,
-        topPlayer: starter.player.fullName,
-        topNormalized,
-        gapFromIdeal,
-        keyWeakStats: statContribs.slice(0, 3).map((x) => `${x.stat} (${x.val})`)
-      });
-    }
-    roleWeaknesses.sort((a, b) => b.gapFromIdeal - a.gapFromIdeal);
-    const traitCount = (t) => starterPlayers.filter((p) => p.traits.includes(t)).length;
-    const missingTraits = ALL_TRAITS.filter((t) => traitCount(t) === 0);
-    const weakTraits = ALL_TRAITS.filter((t) => traitCount(t) === 1);
-    const presentTraits = ALL_TRAITS.filter((t) => traitCount(t) >= 2);
-    return {
-      roleWeaknesses,
-      missingTraits,
-      weakTraits,
-      presentTraits
-    };
-  }
-
   var ROLE_SIGLES = {
     setter: "SET",
     outsideHitter: "OH",
@@ -2652,124 +2590,9 @@
     "Back Middle Blocker": "middleBlocker",
     "Opposite": "oppositeHitter"
   };
-  function analyzeRecruitment(starterPlayers, allRankings, lineup, substitutes, subSlots, params, roleLabels) {
-    const benchDeltaByRole = {};
-    subSlots.forEach((slotDef, i) => {
-      const sub = substitutes[i];
-      if (!sub?.sub) return;
-      const starterScore = lineup[slotDef.replacesSlot]?.score ?? 0;
-      const depthDelta = Math.max(0, starterScore - sub.sub.score);
-      benchDeltaByRole[slotDef.role] = Math.max(benchDeltaByRole[slotDef.role] ?? 0, depthDelta);
-    });
-    const weaknessAnalysis = analyzeWeaknesses(
-      starterPlayers,
-      allRankings,
-      lineup,
-      params,
-      roleLabels
-    );
-    const starterReq = {
-      setter: 1,
-      libero: 1,
-      outsideHitter: 2,
-      middleBlocker: 2,
-      oppositeHitter: 1
-    };
-    const level = recruitLevel(lineup);
-    const gains = recruitGains(
-      allRankings,
-      weaknessAnalysis.roleWeaknesses.map((rw) => rw.role),
-      level
-    );
-    const roleUrgencies = weaknessAnalysis.roleWeaknesses.map((rw) => {
-      const benchDelta = benchDeltaByRole[rw.role] ?? 0;
-      const eligibleCount = (allRankings[rw.role] || []).length;
-      const need = (starterReq[rw.role] ?? 1) + 1;
-      const shortage = Math.max(0, need - eligibleCount);
-      const worstStarterScore = rw.topScore;
-      const { gain, moves } = gains.get(rw.role) ?? { gain: 0, moves: [] };
-      const urgency = shortage * 1e6 + gain;
-      const reasons = [];
-      if (shortage > 0) reasons.push(`short of ${shortage} eligible player(s)`);
-      const sgn = gain >= 0 ? "+" : "\u2212";
-      reasons.push(`recruit at ${level.toFixed(0)}: lineup ${sgn}${Math.abs(gain).toFixed(1)}` + (moves.length ? ` (${moves.join(", ")})` : ""));
-      reasons.push(`weakest starter at ${worstStarterScore.toFixed(0)}/100`);
-      if (benchDelta > 0) reasons.push(`bench at \u2212${benchDelta.toFixed(0)}`);
-      return {
-        role: rw.role,
-        label: rw.label,
-        urgency,
-        worstStarterScore,
-        benchDelta,
-        shortage,
-        recruitGain: gain,
-        recruitMoves: moves,
-        reason: reasons.join(", ")
-      };
-    });
-    roleUrgencies.sort((a, b) => b.urgency - a.urgency);
-    const top3Roles = roleUrgencies.slice(0, 3);
-    const focusRoles = top3Roles.map((r) => r.role);
-    const starterRoleByName = /* @__PURE__ */ new Map();
-    for (const [slot, sp] of Object.entries(lineup)) {
-      const role = SLOT_ROLE_MAP[slot];
-      if (role && sp) {
-        starterRoleByName.set(sp.player.fullName, role);
-      }
-    }
-    const top3Traits = selectTraitTrio(starterPlayers, focusRoles, params, starterRoleByName);
-    const top3Signs = selectSigns(lineup, focusRoles, params);
-    return { top3Roles, top3Traits, top3Signs };
-  }
   function recruitLevel(lineup) {
     const scores = Object.values(lineup).filter((x) => !!x).map((x) => x.score);
     return scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
-  }
-  var RECRUIT_NAME = "__recruit__";
-  function recruitGains(allRankings, roles, level) {
-    const starterRoles = LineupBuilder.getFiveOneStarterDefs().map((d) => d.role);
-    const slotsOf = (s) => {
-      const m = /* @__PURE__ */ new Map();
-      s.starters.forEach((name, i) => {
-        if (name) m.set(name, starterRoles[i]);
-      });
-      return m;
-    };
-    const base = LineupBuilder.solveFiveOne(allRankings);
-    const before = slotsOf(base);
-    const out = /* @__PURE__ */ new Map();
-    for (const role of roles) {
-      const recruit = {
-        player: {
-          firstName: "",
-          lastName: RECRUIT_NAME,
-          fullName: RECRUIT_NAME,
-          roles: [],
-          traits: [],
-          sign: null
-        },
-        score: level,
-        statScore: level,
-        traitScore: 0,
-        signScore: 0,
-        connectionScore: 0
-      };
-      const next = LineupBuilder.solveFiveOne({
-        ...allRankings,
-        [role]: [...allRankings[role] ?? [], recruit]
-      });
-      const after = slotsOf(next);
-      const moves = [];
-      for (const [name, r] of before) {
-        const now = after.get(name);
-        if (now && now !== r) moves.push(`${name} ${ROLE_SIGLES[r]} \u2192 ${ROLE_SIGLES[now]}`);
-      }
-      for (const [name, r] of after) {
-        if (name !== RECRUIT_NAME && !before.has(name)) moves.push(`${name} \u2192 ${ROLE_SIGLES[r]}`);
-      }
-      out.set(role, { gain: next.objective - base.objective, moves });
-    }
-    return out;
   }
   function selectSigns(lineup, focusRoles, params) {
     if (!Object.values(lineup).some((sp) => sp?.player.sign)) return [];
@@ -3573,6 +3396,27 @@
     }
     return out;
   }
+  var RECRUIT = "__recruit__";
+  function rankRoles(e, rankings, lineup) {
+    const level = e.recruitLevel(lineup);
+    const base = e.LineupBuilder.solveFiveOne(rankings);
+    const fr = (x) => x.toFixed(1).replace(".", ",");
+    return Object.keys(ROLE_CODE).map((role) => {
+      const recruit = {
+        player: { firstName: "", lastName: RECRUIT, fullName: RECRUIT, roles: [], traits: [], sign: null },
+        score: level,
+        statScore: level,
+        traitScore: 0,
+        signScore: 0,
+        connectionScore: 0
+      };
+      const next = e.LineupBuilder.solveFiveOne({ ...rankings, [role]: [...rankings[role] ?? [], recruit] });
+      const gain = next.objective - base.objective;
+      const starts = next.starters.includes(RECRUIT);
+      const reason = `recrue \xE0 ${level.toFixed(0)} ${starts ? "titulaire" : "seulement rempla\xE7ante (compl\xE8te les 3 cases)"}, \xE9quipe ${gain >= 0 ? "+" : "\u2212"}${fr(Math.abs(gain))}`;
+      return { role, gain, starts, reason };
+    }).sort((a, b) => Number(b.starts) - Number(a.starts) || b.gain - a.gain);
+  }
   function adviseWishlist(e, csv, paramsJson) {
     const params = e.parseParams(JSON.stringify(paramsJson));
     const recruitParams = e.parseParams(JSON.stringify(withoutExcludedTraits(paramsJson)));
@@ -3581,21 +3425,22 @@
     const rankings = e.rankAll(avail.pool, params);
     const lb = new e.LineupBuilder(rankings);
     const { lineup } = lb.buildFiveOneLineup();
-    const subSlots = e.LineupBuilder.getFiveOneSubSlots();
-    const subs = lb.getSubstitutes(lineup, subSlots);
     const starters = Object.values(lineup).filter(Boolean);
-    const r = e.analyzeRecruitment(starters.map((s) => s.player), rankings, lineup, subs, subSlots, recruitParams, e.ROLE_LABELS);
-    const traits = r.top3Traits.filter((x) => !EXCLUDED_CODES.has(gameCode(x.trait)));
+    const roles = rankRoles(e, rankings, lineup).slice(0, 3);
+    const focus = roles.map((r) => r.role);
+    const roleByName = new Map(e.LineupBuilder.getFiveOneStarterDefs().map((d) => [lineup[d.slot]?.player.fullName, d.role]).filter(([n]) => n));
+    const signs = e.selectSigns(lineup, focus, recruitParams);
+    const traits = e.selectTraitTrio(starters.map((s) => s.player), focus, recruitParams, roleByName).filter((x) => !EXCLUDED_CODES.has(gameCode(x.trait)));
     return {
       wishlist: {
-        roles: r.top3Roles.map((x) => ROLE_CODE[x.role] ?? gameCode(x.role)),
+        roles: roles.map((x) => ROLE_CODE[x.role]),
         traits: traits.map((x) => gameCode(x.trait)),
-        signs: r.top3Signs.map((x) => gameCode(x.sign))
+        signs: signs.map((x) => gameCode(x.sign))
       },
       reasons: {
-        roles: r.top3Roles.map((x) => x.reason),
+        roles: roles.map((x) => x.reason),
         traits: traits.map((x) => x.reason),
-        signs: r.top3Signs.map((x) => x.reason)
+        signs: signs.map((x) => x.reason)
       },
       starters: starters.map((s) => s.player.fullName)
     };
@@ -3637,6 +3482,34 @@
     return lines.join("\n");
   }
 
+  var ASSUMPTIONS = {
+    /** Durée d'une saison (un an d'âge) : millésime des recrues 24 le 25/11, 28 le 22/12. */
+    seasonDays: 7,
+    /** Pièces par recrue : une seule observation directe (10 recrues, 1 010 → 75 pièces). */
+    pullCost: 100,
+    /** Recrues par Mythic : compteurs observés, 4 Mythic au moins en 195 recrues. */
+    pullsPerMythic: 45,
+    /** Points de sous-stats gagnés par saison par un joueur qui joue (PEA, CHO : 14 à 25). */
+    growthPerSeason: 20,
+    /** Somme des 18 sous-stats que 95 % des joueurs de la rareté ne dépassent pas (Special : maximum vu). */
+    ceiling: { COMMON: 900, RARE: 1100, LEGENDARY: 1300, MYTHIC: 1462, SPECIAL: 1745 },
+    /** Âge à partir duquel on ne compte plus sur un joueur (déclin vu dès 27 ans, presque tous à 34). */
+    lastAge: 32,
+    /** Total investi pour chaque rareté de membre du staff, lu dans les captures. */
+    staff: { coach: { MYTHIC: 105e3, SPECIAL: 305e3 }, scout: { MYTHIC: 58e3, SPECIAL: 138e3 } }
+  };
+  var sum = (p) => Object.values(p.stats ?? {}).reduce((a, b) => a + b, 0);
+  function project(p, seasons, a = ASSUMPTIONS) {
+    const age = (p.age ?? 0) + seasons;
+    if (age > a.lastAge || p.declineStatus && p.declineStatus !== "ACTIVE") return null;
+    const keys = Object.keys(p.stats ?? {});
+    const room = Math.max(0, (a.ceiling[p.rarity ?? ""] ?? Infinity) - sum(p));
+    const each = keys.length ? Math.min(room, seasons * a.growthPerSeason) / keys.length : 0;
+    const stats = Object.fromEntries(keys.map((k) => [k, Math.min(99, Math.round(p.stats[k] + each))]));
+    return { ...p, age, stats, generalStats: void 0, injuryStatus: null };
+  }
+  var futureSquad = (all, seasons) => all.map((p) => project(p, seasons)).filter((p) => !!p);
+
   var API = "https://api.worldaces.site";
   var PAGE = /^\/recruit/;
   var FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
@@ -3646,9 +3519,28 @@
     if (roster.length < 7) return null;
     return { name: String(data.team.name ?? "club"), roster, academy: (data.academy?.players ?? []).filter(isRosterPlayer) };
   }
-  function wishlistRoster(roster, academy, knownTraits, now = Date.now()) {
-    const r = rosterToCsv(roster, academy, { now, keepInjured: true, knownTraits });
-    return { ...r, counted: [...new Set([...roster, ...academy].filter((p) => isInjured(p, now)).map(fullName))] };
+  var WISHLIST_SEASONS = 4;
+  var WORKER_LIMIT_SEC = 15;
+  var IN_PAGE_LIMIT_SEC = 3;
+  function wishlistRoster(roster, academy, knownTraits) {
+    const all = [...roster, ...academy];
+    const later = futureSquad(all, WISHLIST_SEASONS);
+    const stay = new Set(later.map(fullName));
+    return { csv: rosterToCsv(later, [], { keepInjured: true, knownTraits }).csv, leaving: [...new Set(all.map(fullName).filter((n) => !stay.has(n)))] };
+  }
+  function runWishlistJob(e, csv, params, limitSec) {
+    var _a;
+    try {
+      const prm = structuredClone(params);
+      ((_a = prm.settings ?? (prm.settings = {})).lineup ?? (_a.lineup = {})).synergyTimeLimitSec = limitSec;
+      return { advice: adviseWishlist(e, csv, prm) };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  function workerMain(e, params) {
+    const g = globalThis;
+    g.onmessage = (ev) => g.postMessage(runWishlistJob(e, ev.data, params, WORKER_LIMIT_SEC));
   }
   function findFormStates(root) {
     const out = [];
@@ -3683,13 +3575,14 @@
     if (f?.stateNode?.current) f = f.stateNode.current;
     return f;
   }
-  function start(e, params) {
+  function start(e, params, makeWorker) {
     let squad = null;
     let current = null;
     let advice = null;
     let report = "";
     let status = "";
     let open = false;
+    let busy = false;
     function onResponse(url, get) {
       if (typeof url !== "string" || url.indexOf(API) !== 0) return;
       const path = url.slice(API.length).split("?")[0];
@@ -3748,7 +3641,39 @@
       } catch {
       }
     }
+    function run(csv) {
+      return new Promise((ok) => {
+        const inPage = () => {
+          setTimeout(() => ok(runWishlistJob(e, csv, params, IN_PAGE_LIMIT_SEC)), 30);
+        };
+        let w = null;
+        try {
+          w = makeWorker ? makeWorker() : null;
+        } catch {
+          w = null;
+        }
+        if (!w) {
+          inPage();
+          return;
+        }
+        let done = false;
+        w.onmessage = (ev) => {
+          done = true;
+          w.terminate();
+          ok(ev.data);
+        };
+        w.onerror = (ev) => {
+          ev.preventDefault?.();
+          if (done) return;
+          done = true;
+          w.terminate();
+          inPage();
+        };
+        w.postMessage(csv);
+      });
+    }
     function compute() {
+      if (busy) return;
       if (!squad) fromScreen();
       if (!squad) {
         status = "\u2717 Effectif introuvable : recharge la page.";
@@ -3756,20 +3681,25 @@
         return;
       }
       const s = squad;
-      status = "Calcul de la wishlist\u2026";
+      busy = true;
+      status = "Calcul de la wishlist\u2026 (jusqu'\xE0 une minute ou deux, la page reste utilisable)";
       refresh();
-      setTimeout(() => {
-        try {
-          const r = wishlistRoster(s.roster, s.academy, e.ALL_TRAITS);
-          advice = adviseWishlist(e, r.csv, params);
-          report = `${s.name} : ${r.count} joueurs lus` + (r.counted.length ? ` (bless\xE9s compt\xE9s : ${r.counted.join(", ")})` : "") + "\nTitulaires du 5-1 du moteur : " + advice.starters.join(", ") + "\n\nWishlist conseill\xE9e" + (current ? " (\u2713 d\xE9j\xE0 dans ta wishlist, + nouveau)" : "") + " :\n" + describeAdvice(advice, current);
-          status = current && sameWishlist(current, advice.wishlist) ? "\u2713 Ta wishlist est d\xE9j\xE0 celle conseill\xE9e." : "\u2713 Wishlist calcul\xE9e : v\xE9rifie, puis \xAB Remplir le formulaire \xBB.";
-          open = true;
-        } catch (err) {
-          status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
-        }
+      Promise.resolve().then(async () => {
+        const r = wishlistRoster(s.roster, s.academy, e.ALL_TRAITS);
+        const out = await run(r.csv);
+        if ("error" in out) throw new Error(out.error);
+        const a = advice = out.advice;
+        report = `${s.name} : ${s.roster.length + s.academy.length} joueurs lus, effectif projet\xE9 dans ${WISHLIST_SEASONS} saisons, bless\xE9s compris` + (r.leaving.length ? `
+Partis d'ici l\xE0 (\xE2ge ou d\xE9clin) : ${r.leaving.join(", ")}` : "") + `
+Titulaires dans ${WISHLIST_SEASONS} saisons sans recrue : ` + a.starters.join(", ") + "\n\nWishlist conseill\xE9e" + (current ? " (\u2713 d\xE9j\xE0 dans ta wishlist, + nouveau)" : "") + " :\n" + describeAdvice(a, current);
+        status = current && sameWishlist(current, a.wishlist) ? "\u2713 Ta wishlist est d\xE9j\xE0 celle conseill\xE9e." : "\u2713 Wishlist calcul\xE9e : v\xE9rifie, puis \xAB Remplir le formulaire \xBB.";
+        open = true;
+      }).catch((err) => {
+        status = "\u2717 Calcul impossible : " + (err instanceof Error ? err.message : String(err));
+      }).then(() => {
+        busy = false;
         refresh();
-      }, 30);
+      });
     }
     function fill() {
       if (!advice) return;
@@ -3874,6 +3804,7 @@
       info.textContent = status;
       info.style.display = info.textContent ? "block" : "none";
       bCalc.style.display = "block";
+      bCalc.disabled = busy;
       bCalc.textContent = "\u2699 Wishlist conseill\xE9e" + (squad ? " : " + squad.name + " (" + squad.roster.length + (squad.academy.length ? " + " + squad.academy.length + " acad\xE9mie" : "") + ")" : "");
       bFill.style.display = advice ? "block" : "none";
       bDetail.style.display = report ? "block" : "none";
@@ -3890,14 +3821,21 @@
     document.addEventListener("DOMContentLoaded", refresh);
   }
 
-  start({
+  var engine = {
     parseCSVText,
     parseParams,
     ALL_TRAITS,
-    ROLE_LABELS,
     analyzeAvailability,
     rankAll,
     LineupBuilder,
-    analyzeRecruitment
-  }, params_default);
+    recruitLevel,
+    selectTraitTrio,
+    selectSigns
+  };
+  if (typeof document === "undefined") workerMain(engine, params_default);
+  else start(engine, params_default, () => new Worker(URL.createObjectURL(
+    new Blob(["(" + waWishlistBundle.toString() + ")();"], { type: "text/javascript" })
+  )));
 })();
+}
+waWishlistBundle();
