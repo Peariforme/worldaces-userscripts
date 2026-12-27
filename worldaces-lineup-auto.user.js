@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.7.1.202612272123
+// @version      1.7.2.202612272137
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -47,7 +47,7 @@ function waLineupBundle() {
   ));
 
   var require_heap = __commonJS({
-    "../../home/user/Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -321,7 +321,7 @@ function waLineupBundle() {
   });
 
   var require_heap2 = __commonJS({
-    "../../home/user/Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -4553,7 +4553,7 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
 
   var API = "https://api.worldaces.site";
   var PAGE = /^\/(events\/lineup|team\/manage\/formation|wnl\/manage\/lineup\/formation)/;
-  var CARDS = /^\/(team\/manage|wnl\/manage)(\/|$)/;
+  var CARDS = /^\/(team\/manage|wnl\/manage|events\/lineup)(\/|$)/;
   var FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
   function findSquads(data, path) {
     const out = [];
@@ -4611,7 +4611,7 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
       if (out.length) notes.push("laiss\xE9s de c\xF4t\xE9 : " + out.join(", ") + ".");
       if (unknown.length) notes.push("\u26A0\uFE0F joueurs \xE0 laisser de c\xF4t\xE9 introuvables : " + unknown.join(", ") + ".");
       const p = res.plan;
-      const serves = job.serve && !job.event ? planServe(p, players, job.serve, job.serveEst) : [];
+      const serves = job.serve ? planServe(p, players, job.serve, job.serveEst) : [];
       return {
         planText: JSON.stringify(res.plan),
         markdown: planMarkdown(res, (job.mode === "training" ? "Plan d'entra\xEEnement \u2014 " : "Plan de lineup \u2014 ") + job.label) + serveTable(serves),
@@ -4756,8 +4756,9 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
     };
     const everyone = (s) => [...s.roster, ...s.academy];
     function readCard() {
-      const teams = [...squads.values()].filter((s) => s.team);
-      const card = teams.length ? readServeCard(document, teams.flatMap(everyone).filter((p, i, a) => a.findIndex((q) => q.id === p.id) === i)) : null;
+      const event = /^\/events\//.test(location.pathname);
+      const shown = [...squads.values()].filter((s) => !s.team === event);
+      const card = shown.length ? readServeCard(document, shown.flatMap(everyone).filter((p, i, a) => a.findIndex((q) => q.id === p.id) === i)) : null;
       if (!card?.player.id) return;
       const { id } = card.player, old = estimates[id], serve = card.player.stats?.serve ?? 0;
       if (old && old.serve === serve && String([old.float, old.topspin]) === String([card.est.float, card.est.topspin])) return;
@@ -4998,7 +4999,7 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )), "1.7.1");
+  )), "1.7.2");
 })();
 }
 waLineupBundle();
