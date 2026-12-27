@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.2.0.202612261544
+// @version      1.3.0.202612271140
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -15,7 +15,7 @@
 // FICHIER GÉNÉRÉ par src/lineup-plan/build-userscript.mjs (npm run build:lineup) — ne pas modifier à la main.
 // Contient le moteur public (Worldaces-community/Worldaces-tools : lecture de l'effectif, lineup 5-1, chimie),
 // notre params.json, le modèle de placements, les surcouches d'event (params.boss-battle.json, params.epic-ball.json)
-// et worldaces-lineup-apply 1.13.0 (à désactiver s'il est aussi installé seul).
+// et worldaces-lineup-apply 1.14.0 (à désactiver s'il est aussi installé seul).
 
 // ---- Partie « calcul » (src/lineup-plan/page.ts + moteur public) ----
 function waLineupBundle() {
@@ -4777,7 +4777,7 @@ function waLineupBundle() {
 }
 waLineupBundle();
 
-// ---- Partie « application » : worldaces-lineup-apply 1.13.0 ----
+// ---- Partie « application » : worldaces-lineup-apply 1.14.0 ----
 
 // Navigateurs : Violentmonkey lit @inject-into page, Tampermonkey (Chrome) lit @sandbox raw ;
 // les deux font tourner le script DANS la page (nécessaire : Response, JSON et React de la page).
@@ -4793,7 +4793,8 @@ waLineupBundle();
 // offensivePreferences [{rotation, priorities {nom: niveau}, tempos {nom: 'FAST'}, secondBallAttack?}]
 // (high = absent ; secondBallAttack = deuxième main du passeur, v1.9, absent = défaut du jeu),
 // receive {rot: {zone: bool}}, receiveByPlayer {rot: {nom: bool}},
-// blocking {phase: {rot: {zone: bool}}}, blockingPreferences [{rotation, noBlock {phase: [noms]}, commit}],
+// blocking {phase: {rot: {zone: bool}}}, blockingPreferences [{rotation, noBlock {phase: [noms]}, commit {nom: poste adverse}}]
+// (contre engagé, v1.14 : porté par le plan ou ajouté dans le panneau, section « Contre engagé »),
 // positions {coords, attackContact, liberoCoords} (placements par phase → rotation → zone).
 //
 // Fonctionnement : armé, le script recharge la page et place le plan dans la config que la
@@ -4917,7 +4918,7 @@ waLineupBundle();
       r.blockingPreferences = p.blockingPreferences.map((b) => ({
         rotation: b.rotation,
         noBlock: Object.fromEntries(Object.entries(b.noBlock || {}).map(([ph, ns]) => [ph, ns.map(findId)])),
-        commit: {},
+        commit: byId(b.commit),
       }));
     }
     const used = [...Object.values(r.slots), ...r.bench, r.secondLibero].filter(Boolean);
@@ -5220,6 +5221,62 @@ waLineupBundle();
     }, 10000);
   }
 
+  // ---- 3 ter. Contre engagé (copie de src/lineup-plan/commit.js : npm run build:dock) ----------
+  // <wa-commit>
+  const COMMIT_TARGETS = { OPPOSITE_HITTER: 'opposite', OUTSIDE_HITTER: 'OH', MIDDLE_BLOCKER: 'central', SETTER: 'passeur' };
+  const commitNorm = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+  /** Rotations (zone du passeur) où un joueur du plan est à l'avant ; un remplaçant suit son titulaire. */
+  function commitRotations(plan, name) {
+    const slot = (n) => ['1', '2', '3', '4', '5', '6'].find((k) => plan.lineup[k] === n);
+    const sub = (plan.designatedSubs || []).find((d) => d.bench === name);
+    const k = slot(name) || (sub && slot(sub.starter));
+    const setter = slot((plan.designatedSetters || [])[0]);
+    if (!k || !setter) return [];
+    return [1, 2, 3, 4, 5, 6].filter((r) => [2, 3, 4].includes((((Number(k) - Number(setter) + r - 1) % 6) + 6) % 6 + 1));
+  }
+
+  /**
+   * Engage un joueur (`target` : code de poste adverse, null = retour en lecture) dans `rotations`
+   * (défaut : toutes celles où il est à l'avant), et son remplaçant désigné sauf `alone`. Modifie `plan`.
+   */
+  function setCommit(plan, { player, target, rotations, alone }) {
+    if (target !== null && !Object.hasOwn(COMMIT_TARGETS, target)) throw new Error('poste adverse inconnu : ' + target);
+    const front = commitRotations(plan, player);
+    if (!front.length) throw new Error(player + ' n\'est ni titulaire de terrain ni remplaçant désigné');
+    const rots = rotations && rotations.length ? rotations : front;
+    const back = rots.filter((r) => !front.includes(r));
+    if (back.length) throw new Error(player + ' n\'est pas à l\'avant en ' + back.map((r) => 'R' + r).join(', ') + ' (seulement ' + front.map((r) => 'R' + r).join(', ') + ')');
+    const sub = alone ? null : (plan.designatedSubs || []).find((d) => d.starter === player);
+    if (!plan.blockingPreferences) plan.blockingPreferences = [];
+    for (const r of rots) {
+      let b = plan.blockingPreferences.find((x) => x.rotation === r);
+      if (!b) { b = { rotation: r, noBlock: {}, commit: {} }; plan.blockingPreferences.push(b); }
+      b.commit = Object.assign({}, b.commit);
+      for (const n of [player, ...(sub ? [sub.bench] : [])]) {
+        if (target === null) delete b.commit[n]; else b.commit[n] = target;
+      }
+    }
+    return plan;
+  }
+
+  /** Commits d'un plan, regroupés : [{player, target, rotations}]. */
+  function listCommits(plan) {
+    const out = [];
+    for (const b of plan.blockingPreferences || []) {
+      for (const [player, target] of Object.entries(b.commit || {})) {
+        const row = out.find((x) => x.player === player && x.target === target);
+        if (row) row.rotations.push(b.rotation); else out.push({ player, target, rotations: [b.rotation] });
+      }
+    }
+    return out;
+  }
+
+  function commitText(c) {
+    return c.player + ' engagé sur ' + (COMMIT_TARGETS[c.target] || c.target) + ' en ' + c.rotations.map((r) => 'R' + r).join(', ');
+  }
+  // </wa-commit>
+
   // ---- 4. Interface ---------------------------------------------------------------------
   // <wa-dock>
   function waDock(id, title, order) {
@@ -5368,7 +5425,7 @@ waLineupBundle();
     };
   }
   // </wa-dock>
-  let dock, box, info, bPaste, bArm, bDrop;
+  let dock, box, info, bPaste, bArm, bDrop, commitBox;
   function mkBtn(label, color, onclick) {
     const b = document.createElement('button');
     b.textContent = label;
@@ -5515,6 +5572,72 @@ waLineupBundle();
     // est souvent déclarée après la référence enregistrée).
     return out.sort((a, b) => b.depth - a.depth || b.hook - a.hook);
   }
+  // Contre engagé : ajouté au plan chargé ici (jamais aux plans Base / Entraînement). On choisit le
+  // contreur et le poste adverse, les rotations où il est à l'avant sont cochées ; puis « Charger le plan ».
+  let commitOpen = false, commitDrawn = null;
+  function changePlan(edit) {
+    try {
+      const p = JSON.parse(planText);
+      edit(p);
+      planText = oStringify(p);
+      save(STORE_PLAN, planText);
+      save(STORE_ARMED, 0);
+      resolvePlan();
+      setStatus('Contre engagé modifié : « Charger le plan dans l\'écran » pour le mettre dans la page.');
+    } catch (e) { setStatus('✗ ' + e.message); }
+  }
+  function drawCommit() {
+    commitBox.style.display = resolved ? 'flex' : 'none';
+    const key = resolved ? commitOpen + planText : '';
+    if (key === commitDrawn) return; // ne pas effacer un choix en cours
+    commitDrawn = key;
+    commitBox.replaceChildren();
+    if (!resolved) return;
+    const plan = resolved.raw, rows = listCommits(plan);
+    commitBox.append(mkBtn('Contre engagé (commit)' + (rows.length ? ' : ' + rows.length : '') + (commitOpen ? ' ▴' : ' ▾'), '#555', () => { commitOpen = !commitOpen; drawCommit(); }));
+    for (const c of rows) {
+      const line = document.createElement('div');
+      line.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+      const x = mkBtn('✕', '#c0392b', () => changePlan((p) => setCommit(p, { player: c.player, target: null, rotations: c.rotations, alone: true })));
+      x.setAttribute('aria-label', 'Retirer : ' + commitText(c));
+      line.append(commitText(c), x);
+      commitBox.append(line);
+    }
+    if (!commitOpen) return;
+    const css = 'padding:8px;border:1px solid #666;border-radius:8px;background:#fff;color:#000;font:14px sans-serif';
+    const pick = (label, options) => {
+      const s = document.createElement('select');
+      s.setAttribute('aria-label', label);
+      s.style.cssText = css;
+      options.forEach(([v, t]) => s.add(new Option(t, v)));
+      return s;
+    };
+    const check = (text, on) => {
+      const l = document.createElement('label'), i = document.createElement('input');
+      l.style.cssText = 'display:flex;align-items:center;gap:4px;min-height:32px';
+      i.type = 'checkbox'; i.checked = on;
+      l.append(i, text);
+      return [l, i];
+    };
+    const court = ['1', '2', '3', '4', '5', '6'].map((k) => plan.lineup[k]);
+    const who = pick('Contreur', court.map((n) => [n, n]));
+    const on = pick('Attaquant adverse visé', Object.entries(COMMIT_TARGETS).map(([v, t]) => [v, 'sur ' + t + ' adverse']));
+    const rots = document.createElement('div');
+    rots.style.cssText = 'display:flex;gap:12px;flex-wrap:wrap';
+    let boxes = [];
+    who.onchange = () => {
+      boxes = commitRotations(plan, who.value).map((r) => [r, ...check('R' + r, true)]);
+      rots.replaceChildren(...boxes.map((b) => b[1]));
+    };
+    who.onchange();
+    const [subLabel, sub] = check('son remplaçant aussi', true);
+    const add = mkBtn('Ajouter au plan', '#7a3fd0', () => {
+      const rotations = boxes.filter((b) => b[2].checked).map((b) => b[0]);
+      if (!rotations.length) { setStatus('✗ Coche au moins une rotation.'); return; }
+      changePlan((p) => setCommit(p, { player: who.value, target: on.value, rotations, alone: !sub.checked }));
+    });
+    commitBox.append(who, on, rots, subLabel, add);
+  }
   function refresh() {
     if (!box && document.body) {
       box = document.createElement('div');
@@ -5535,7 +5658,9 @@ waLineupBundle();
         cands = [];
         setStatus('Mise à jour annulée : recharge la page pour revoir les presets enregistrés.');
       });
-      box.append(info, bPaste, bArm, bDrop);
+      commitBox = document.createElement('div');
+      commitBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+      box.append(info, bPaste, commitBox, bArm, bDrop);
       dock = waDock('lineup-apply', 'Lineup : charger un plan', 11);
       dock.body.append(box);
     }
@@ -5552,6 +5677,7 @@ waLineupBundle();
     if (status) txt += '\n' + status;
     info.textContent = txt;
     bDrop.style.display = Object.keys(pending).some(pendingOf) ? 'block' : 'none';
+    drawCommit();
     bArm.style.display = resolved ? 'block' : 'none';
     bArm.textContent = isArmed() ? 'Annuler' : 'Charger le plan dans l\'écran';
     bArm.style.background = isArmed() ? '#c0392b' : '#2a9d55';

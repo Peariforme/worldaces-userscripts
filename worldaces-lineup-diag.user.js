@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – diagnostic lineup
 // @namespace    peariforme.worldaces
-// @version      0.10.0.202612261459
+// @version      0.11.0.202612271140
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-diag.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-diag.user.js
 // @description  Sur les pages de lineup, copie un diagnostic : forme des données reçues et envoyées par la page, structure de l'écran. Aucune requête vers le site, aucun en-tête lu.
@@ -14,7 +14,9 @@
 (function () {
   'use strict';
   const API = 'https://api.worldaces.site';
-  const PAGE = /^\/(events\/lineup|team\/manage\/formation|wnl\/manage\/lineup\/formation)/;
+  // Tous les onglets de l'écran (Formation, System, Tactics, Substitutions) : le contre engagé se règle
+  // et s'enregistre dans Tactics (/wnl/manage/lineup/tactics, vu le 27/12/2026).
+  const PAGE = /^\/(events\/lineup|team\/manage\/|wnl\/manage\/lineup)/;
   const FORBIDDEN = /\/(auth|login|logout|token|session|oauth|password|me)(\/|$)/i;
   const SECRET_KEY = /email|token|password|secret|session|auth|cookie/i;
   const LINEUP_KEY = /lineup|formation|position|slot|starter|bench|libero|substitut|rotation|tactic|strateg|preset|priorit|tempo|replacement/i;
@@ -56,7 +58,7 @@
       v.forEach((x, i) => collectCfgs(x, p + '[' + i + ']', depth + 1, out, v));
       return;
     }
-    if (isCfg(v)) { out.push({ path: p, cfg: v, preset: /lineupPresets|presets/i.test(p) || !!(parent && 'isActive' in parent), active: parent ? parent.isActive : undefined }); return; }
+    if (isCfg(v)) { out.push({ path: p, cfg: v, preset: /lineupPresets|presets/i.test(p) || !!(parent && 'isActive' in parent), active: parent ? parent.isActive : undefined, name: parent ? parent.name : undefined }); return; }
     for (const k of Object.keys(v)) {
       if (/^(boxScores|generalStats|stats|progress|playerProgress|recentChanges)$/.test(k)) continue;
       const x = v[k];
@@ -74,6 +76,7 @@
       // de l'équipe > autre) ; event/WNL = {config} des routes /events et /wnl.
       const found = [];
       collectCfgs(d, '', 0, found, null);
+      found.forEach((f) => noteCommits(path + ' → ' + (f.path || '(racine)'), f.cfg, typeof f.name === 'string' ? f.name : '', f.active));
       const ev = found.find((f) => f.path === 'config' && /^\/(events|wnl)\//.test(path));
       if (ev) { bySource.event = clone(ev.cfg); lastConfig = bySource.event; }
       const team = found.find((f) => f.preset && f.active) || found.find((f) => f.path === 'team.tactics') ||
@@ -146,6 +149,18 @@
     const n = (id) => (id ? (names.get(id) || id.slice(0, 8) + '?').replace(/ \[.*\]$/, '').split(' ').slice(-1)[0] : '-');
     return ['0', '1', '2', '3', '4', '5', '6'].map((k) => k + ' ' + n(c.lineup[k])).join(', ') + (c.receiveRotationOffset ? ' · décalé' : '');
   }
+  /** Contres engagés de chaque config lue ou envoyée (v0.11) : [{from, preset?, active?, commits}], valeurs brutes du jeu. */
+  const commitSeen = new Map();
+  function noteCommits(from, cfg, preset, active) {
+    const commits = {};
+    for (const b of cfg.blockingPreferences || []) {
+      const c = b && b.commit;
+      if (c && typeof c === 'object' && Object.keys(c).length) commits['R' + b.rotation] = Object.fromEntries(Object.entries(c).map(([id, v]) => [names.get(id) || id, v]));
+    }
+    const team = ['1', '2', '3'].map((k) => (names.get(cfg.lineup[k]) || '?').replace(/ \[.*\]$/, '')).join(', ');
+    commitSeen.set(from + '|' + team, Object.assign({ from, team }, preset ? { preset } : {}, active === undefined ? {} : { active }, { commits }));
+    if (commitSeen.size > 12) commitSeen.delete(commitSeen.keys().next().value);
+  }
   /** Configs tenues par l'écran (états React) : ce qui est réellement affiché. */
   function screenStates() {
     const el = document.getElementById('root');
@@ -210,6 +225,8 @@
       try {
         if (known.size > 300) known.clear();
         known.add(key);
+        const sent = isCfg(v.tactics) ? v.tactics : isCfg(v.config) ? v.config : null;
+        if (sent) noteCommits('envoi', JSON.parse(oStringify(sent)), typeof v.name === 'string' ? v.name : '');
         if (v.tactics && v.tactics.lineup) { lastTactics = JSON.parse(out).tactics; lastConfig = lastTactics; bySource[sourceOfPage()] = lastTactics; }
         writes.push({ at: new Date().toISOString().slice(11, 19), keys: Object.keys(v).slice(0, 15), shape: shape(v, 0) });
         if (writes.length > 25) writes.shift();
@@ -321,7 +338,7 @@
   function diagText() {
     own = true;
     try {
-      const out = { page: location.pathname, at: new Date().toISOString(), framework: (() => { try { return probe(); } catch (e) { return 'erreur : ' + e.message; } })(), screen: (() => { try { return screenStates(); } catch (e) { return 'erreur : ' + e.message; } })(),
+      const out = { page: location.pathname, at: new Date().toISOString(), commits: [...commitSeen.values()], framework: (() => { try { return probe(); } catch (e) { return 'erreur : ' + e.message; } })(), screen: (() => { try { return screenStates(); } catch (e) { return 'erreur : ' + e.message; } })(),
         queries: (() => { try { return queries(); } catch (e) { return 'erreur : ' + e.message; } })(),
         network: (() => { try { return network(); } catch (e) { return 'erreur : ' + e.message; } })(), scriptStart: scriptStart + 'ms',
         storage: (() => { try { return storage(); } catch (e) { return 'erreur : ' + e.message; } })(), decoded: decoded(), writes: writes.slice(), responses: responses.slice(), dom: dom() };
@@ -329,7 +346,7 @@
       // Trop long : formes détaillées, structure de l'écran, envois, puis les plus vieilles réponses.
       if (s.length > MAX_CHARS) { out.responses = out.responses.map((r) => Object.assign({}, r, { shape: undefined })); s = JSON.stringify(out); }
       while (s.length > MAX_CHARS && out.dom.length > 10) { out.dom.length = Math.floor(out.dom.length * 0.6); s = JSON.stringify(out); }
-      while (s.length > MAX_CHARS && out.writes.length > 2) { out.writes.shift(); s = JSON.stringify(out); }
+      while (s.length > MAX_CHARS && out.writes.length > 0) { out.writes.shift(); s = JSON.stringify(out); }
       while (s.length > MAX_CHARS && out.responses.length > 1) { out.responses.shift(); s = JSON.stringify(out); }
       return s.slice(0, MAX_CHARS);
     } finally { own = false; }
