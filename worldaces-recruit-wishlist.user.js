@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – wishlist de recrutement
 // @namespace    peariforme.worldaces
-// @version      1.5.0.202612272023
+// @version      1.5.1.202612272041
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @description  Sur la page de recrutement : calcule la wishlist conseillée (3 rôles, 3 traits, 3 signes ; moteur public + nos params) à partir de l'effectif déjà chargé par la page, et remplit le formulaire au clic ; tu vérifies et tu cliques toi-même sur Save. Aucune requête vers le site, aucun en-tête lu.
@@ -3400,6 +3400,9 @@ function waWishlistBundle() {
   function rankRoles(e, rankings, lineup) {
     const level = e.recruitLevel(lineup);
     const base = e.LineupBuilder.solveFiveOne(rankings);
+    const defs = e.LineupBuilder.getFiveOneStarterDefs();
+    const sevenScore = (rk, names) => names.reduce((sum2, n, i) => sum2 + (n ? rk[defs[i].role].find((s) => s.player.fullName === n)?.score ?? 0 : 0), 0);
+    const baseScore = sevenScore(rankings, base.starters);
     const fr = (x) => x.toFixed(1).replace(".", ",");
     return Object.keys(ROLE_CODE).map((role) => {
       const recruit = {
@@ -3410,12 +3413,13 @@ function waWishlistBundle() {
         signScore: 0,
         connectionScore: 0
       };
-      const next = e.LineupBuilder.solveFiveOne({ ...rankings, [role]: [...rankings[role] ?? [], recruit] });
+      const withRecruit = { ...rankings, [role]: [...rankings[role] ?? [], recruit] };
+      const next = e.LineupBuilder.solveFiveOne(withRecruit);
       const gain = next.objective - base.objective;
-      const starts = next.starters.includes(RECRUIT);
+      const starts = next.starters.includes(RECRUIT) && sevenScore(withRecruit, next.starters) > baseScore + 1e-6;
       const reason = `recrue \xE0 ${level.toFixed(0)} ${starts ? "titulaire" : "seulement rempla\xE7ante (compl\xE8te les 3 cases)"}, \xE9quipe ${gain >= 0 ? "+" : "\u2212"}${fr(Math.abs(gain))}`;
       return { role, gain, starts, reason };
-    }).sort((a, b) => Number(b.starts) - Number(a.starts) || b.gain - a.gain);
+    }).sort((a, b) => Number(b.starts) - Number(a.starts) || (a.starts ? 0 : Number(a.role === "libero") - Number(b.role === "libero")) || b.gain - a.gain);
   }
   function adviseWishlist(e, csv, paramsJson) {
     const params = e.parseParams(JSON.stringify(paramsJson));
@@ -3485,10 +3489,8 @@ function waWishlistBundle() {
   var ASSUMPTIONS = {
     /** Durée d'une saison (un an d'âge) : millésime des recrues 24 le 25/11, 28 le 22/12. */
     seasonDays: 7,
-    /** Pièces par recrue : une seule observation directe (10 recrues, 1 010 → 75 pièces). */
+    /** Pièces par recrue (Richard, 26/12/2026). La revente des recrues renvoyées n'est pas comptée. */
     pullCost: 100,
-    /** Recrues par Mythic : compteurs observés, 4 Mythic au moins en 195 recrues. */
-    pullsPerMythic: 45,
     /** Points de sous-stats gagnés par saison par un joueur qui joue (PEA, CHO : 14 à 25). */
     growthPerSeason: 20,
     /** Somme des 18 sous-stats que 95 % des joueurs de la rareté ne dépassent pas (Special : maximum vu). */
