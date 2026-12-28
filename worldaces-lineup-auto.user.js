@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.7.2.202612272137
+// @version      1.8.0.202612281613
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -4458,8 +4458,7 @@ function waLineupBundle() {
   }
 
   var SERVE_RULE = { base: 5.395, serve: 0.0203, power: 0.0288, minGain: 0.5 };
-  var SERVE_VALUE = { outOfSystem: 0.577, inPlay: 0.34 };
-  var serveValue = ([ace, oos, out]) => ace + SERVE_VALUE.outOfSystem * oos + SERVE_VALUE.inPlay * (100 - ace - oos - out);
+  var serveValue = (o) => o[3];
   var has = (p, name) => p.traits.some((t) => t.toLowerCase().replace(/_/g, " ") === name);
   function chooseServe(p) {
     const r = SERVE_RULE;
@@ -4493,20 +4492,23 @@ function waLineupBundle() {
     return `
 ## Service
 
-Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, fautes), retrouv\xE9es \xE0 partir des stats serve et power ; vrais chiffres (xA / xOoS / xO) pour les joueurs dont la fiche a \xE9t\xE9 ouverte dans Tactics. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
+Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour les joueurs dont la fiche a \xE9t\xE9 ouverte dans Tactics ; pour les autres, formule provisoire \xE0 partir des stats serve et power. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
 
-| Joueur | SERVE | Naturel (0 float, 100 topspin) | Float : xA / xOoS / xO | Topspin : xA / xOoS / xO | R\xE9glage | Gain / 100 services |
+| Joueur | SERVE | Naturel (0 float, 100 topspin) | Float : xA / xOoS / xO / xRW / MxRW | Topspin : xA / xOoS / xO / xRW / MxRW | R\xE9glage | Gain / 100 services |
 |---|---|---|---|---|---|---|
 ` + rows.map((r) => `| ${r.name} | ${r.serve} | ${r.natural} | ${odds(r.est?.float)} | ${odds(r.est?.topspin)} | ${setting(r)} | ${!r.gain ? "-" : "+" + fr(r.gain)} |`).join("\n") + "\n";
   }
 
+  var coherent = ([ace, , out, rw, mrw]) => ace + out < 100 && Math.abs(100 * (rw - ace) / (100 - ace - out) - mrw) < 0.3;
   function parseServeCard(text) {
-    const n = [...text.matchAll(/(\d{1,3}(?:[.,]\d+)?)\s*%/g)].map((m) => Number(m[1].replace(",", ".")));
-    if (n.length !== 6 || !/xOoS/.test(text)) return null;
-    const a = n.slice(0, 3), b = n.slice(3);
-    if ([a, b].some((x) => x[0] + x[1] + x[2] > 100)) return null;
-    const f = text.search(/float/i), t = text.search(/topspin/i);
-    return f >= 0 && t >= 0 && t < f ? { float: b, topspin: a } : { float: a, topspin: b };
+    const t = text.replace(/\(\s*\d+\s*%\s*\)/g, " ");
+    const n = [...t.matchAll(/(\d{1,3}(?:[.,]\d+)?)\s*%/g)].map((m) => Number(m[1].replace(",", ".")));
+    if (n.length !== 10 || !/xOoS/.test(t)) return null;
+    const pick = (...i) => i.map((k) => n[k]);
+    const pair = [[pick(0, 1, 2, 3, 4), pick(5, 6, 7, 8, 9)], [pick(0, 1, 2, 6, 7), pick(3, 4, 5, 8, 9)]].find((x) => x.every(coherent));
+    if (!pair) return null;
+    const f = t.search(/float/i), s = t.search(/topspin/i);
+    return f >= 0 && s >= 0 && s < f ? { float: pair[1], topspin: pair[0] } : { float: pair[0], topspin: pair[1] };
   }
   function playerInText(text, players) {
     const found = players.filter((p) => {
@@ -4529,11 +4531,11 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
   function readServeCard(doc, players) {
     const node = doc.evaluate("//text()[normalize-space()='xOoS']", doc, null, 9, null).singleNodeValue;
     const label = node?.parentElement;
-    let el = label;
-    while (el && (el.textContent?.match(/\d\s*%/g)?.length ?? 0) < 6) el = el.parentElement;
-    if (!label || !el || el === doc.body) return null;
-    const est = parseServeCard((el.parentElement ?? el).textContent ?? "") ?? parseServeCard(el.textContent ?? "");
-    if (!est) return null;
+    if (!label) return null;
+    let el = label, est = null;
+    for (; el && el !== doc.body; el = el.parentElement) if (est = parseServeCard(el.textContent ?? "")) break;
+    if (!el || !est) return null;
+    est = parseServeCard(el.parentElement?.textContent ?? "") ?? est;
     const id = playerOfReact(label);
     let player = id ? players.find((p) => p.id === id) : void 0;
     for (; !player && el && el !== doc.body; el = el.parentElement) {
@@ -4547,7 +4549,7 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
   function estimatesByName(store, players) {
     return Object.fromEntries(players.flatMap((p) => {
       const e = store[p.id ?? ""];
-      return e && Math.abs((p.stats?.serve ?? 0) - e.serve) < STALE_SERVE ? [[fullName(p), { float: e.float, topspin: e.topspin }]] : [];
+      return e?.float?.length === 5 && Math.abs((p.stats?.serve ?? 0) - e.serve) < STALE_SERVE ? [[fullName(p), { float: e.float, topspin: e.topspin }]] : [];
     }));
   }
 
@@ -4999,7 +5001,7 @@ Choix d'apr\xE8s les estimations du jeu (aces, adversaire hors syst\xE8me, faute
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )), "1.7.2");
+  )), "1.8.0");
 })();
 }
 waLineupBundle();
