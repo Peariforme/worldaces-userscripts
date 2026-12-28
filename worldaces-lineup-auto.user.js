@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.8.0.202612281613
+// @version      1.8.1.202612281646
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -4457,7 +4457,7 @@ function waLineupBundle() {
     return [.../* @__PURE__ */ new Set([...["1", "2", "3", "4", "5", "6"].map((k) => plan.lineup[k]), ...plan.bench || []])].filter((n) => n && n !== plan.lineup["0"] && n !== plan.secondLibero);
   }
 
-  var SERVE_RULE = { base: 5.395, serve: 0.0203, power: 0.0288, minGain: 0.5 };
+  var SERVE_RULE = { base: 7.848, serve: 0.049, power: 0.0696, minGain: 0.5 };
   var serveValue = (o) => o[3];
   var has = (p, name) => p.traits.some((t) => t.toLowerCase().replace(/_/g, " ") === name);
   function chooseServe(p) {
@@ -4492,7 +4492,7 @@ function waLineupBundle() {
     return `
 ## Service
 
-Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour les joueurs dont la fiche a \xE9t\xE9 ouverte dans Tactics ; pour les autres, formule provisoire \xE0 partir des stats serve et power. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
+Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour les joueurs dont la fiche a \xE9t\xE9 ouverte dans Tactics ; pour les autres, estimation \xE0 partir des stats serve et power. Override seulement s'il rapporte au moins ${fr(SERVE_RULE.minGain)} point pour 100 services, ou pour ne pas \xE9teindre un trait de service (toujours 1 % de son type de ballon).
 
 | Joueur | SERVE | Naturel (0 float, 100 topspin) | Float : xA / xOoS / xO / xRW / MxRW | Topspin : xA / xOoS / xO / xRW / MxRW | R\xE9glage | Gain / 100 services |
 |---|---|---|---|---|---|---|
@@ -5001,7 +5001,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )), "1.8.0");
+  )), "1.8.1");
 })();
 }
 waLineupBundle();
