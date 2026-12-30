@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – joueurs à vendre
 // @namespace    peariforme.worldaces
-// @version      1.1.0.202612261459
+// @version      1.2.0.202612302338
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-sell-highlight.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-sell-highlight.user.js
 // @description  Sur la page de ton équipe : surligne les joueurs à vendre conseillés par le moteur public avec nos params (même calcul que la section « joueurs à vendre » du rapport), à partir de l'effectif déjà chargé par la page. Lecture seule : aucune requête vers le site, aucun clic, aucun en-tête lu.
@@ -44,7 +44,7 @@
   ));
 
   var require_heap = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../../../tmp/engine/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -318,7 +318,7 @@
   });
 
   var require_heap2 = __commonJS({
-    "../Worldaces-tools/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../../../tmp/engine/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -450,6 +450,62 @@
   var SIGN_ACTIVATION_THRESHOLD = 3;
   var SETTER_SYNERGY_THRESHOLD = 3;
 
+  var OFFENSIVE_HELP = "Offensive effect (attacks and serves, on a chance): hits the first opponent who touches the ball. A ball carries a single effect.";
+  var EPIC_BALL_OFFENSIVE = ["Hex", "Doom", "Blind", "Thunder", "Poison", "Drain", "Silence", "Ice", "Burn", "Blast"];
+  var EPIC_BALL = {
+    id: "epicBall",
+    name: "Epic Ball",
+    traits: ["Heal", "Cleanse", "Revenge", "Martyr", "Empower", "Spread", "Reflect", ...EPIC_BALL_OFFENSIVE],
+    frenchTraits: {
+      "Soin": "Heal",
+      "Purification": "Cleanse",
+      "Vengeance": "Revenge",
+      "Renforcement": "Empower",
+      "Propagation": "Spread",
+      "Reflet": "Reflect",
+      "Mal\xE9fice": "Hex",
+      "Fatalit\xE9": "Doom",
+      "Aveuglement": "Blind",
+      "Tonnerre": "Thunder",
+      "Drainage": "Drain",
+      "Glace": "Ice",
+      "Br\xFBlure": "Burn",
+      "Explosion": "Blast"
+      // Poison, Silence and Martyr have the same name in French.
+    },
+    offensiveTraits: EPIC_BALL_OFFENSIVE,
+    // Short summaries of the in-game texts (support traits whose exact effect is not
+    // documented here only name their family).
+    help: {
+      Heal: "Support: on a good reception, the whole team (bench included) recovers energy. Energy is the players' life in Epic Ball.",
+      Cleanse: "Support trait of the Epic Ball event.",
+      Revenge: "Support trait of the Epic Ball event.",
+      Martyr: "Support trait of the Epic Ball event: it triggers when its carrier is knocked out.",
+      Empower: "The balls the player touches can carry two effects instead of one. Only one carrier on court adds an effect.",
+      Spread: "The effects also reach the neighbours of the opponent who touches the ball.",
+      Reflect: "Defensive trait of the Epic Ball event.",
+      Hex: OFFENSIVE_HELP,
+      Doom: OFFENSIVE_HELP,
+      Blind: OFFENSIVE_HELP,
+      Thunder: OFFENSIVE_HELP,
+      Poison: OFFENSIVE_HELP,
+      Drain: OFFENSIVE_HELP,
+      Silence: OFFENSIVE_HELP,
+      Ice: OFFENSIVE_HELP,
+      Burn: OFFENSIVE_HELP,
+      Blast: "Offensive effect of the Epic Ball event, tied to kills."
+    }
+  };
+  var EVENTS = [EPIC_BALL];
+  var EVENT_TRAITS = EVENTS.flatMap((e) => e.traits);
+  var EVENT_TRAIT_ALIASES = Object.assign({}, ...EVENTS.map((e) => e.frenchTraits));
+  function findEvent(id) {
+    return EVENTS.find((e) => e.id === id);
+  }
+  function detectEvent(players) {
+    return EVENTS.find((e) => players.some((p) => p.traits.some((t) => e.traits.includes(t)))) ?? null;
+  }
+
   var HEADER_ALIASES = {
     "Pr\xE9nom": "First name",
     "Nom": "Last name",
@@ -514,14 +570,17 @@
     "Rus\xE9": "Crafty",
     "Tenace": "Tenacious",
     "Chasseur": "Hunter",
-    "Dernier Recours": "Last Resort"
+    "Dernier Recours": "Last Resort",
+    // Event traits (e.g. Epic Ball): see config/events.ts.
+    ...EVENT_TRAIT_ALIASES
   };
   var RARITY_ALIASES = {
     "Commun": "Common",
     "Rare": "Rare",
     "L\xE9gendaire": "Legendary",
     "Mythique": "Mythic",
-    "Sp\xE9cial": "Special"
+    "Sp\xE9cial": "Special",
+    "\xC9v\xE9nement": "Event"
   };
   var POSITION_ALIASES = {
     "R\xE9serve": "Reserve",
@@ -558,7 +617,7 @@
     return null;
   }
   var tr = (map, v) => map[v] ?? v;
-  var KNOWN_TRAITS = new Set(ALL_TRAITS);
+  var KNOWN_TRAITS = /* @__PURE__ */ new Set([...ALL_TRAITS, ...EVENT_TRAITS]);
   var warnedUnknownTraits = /* @__PURE__ */ new Set();
   function warnIfUnknownTrait(trait) {
     if (KNOWN_TRAITS.has(trait) || warnedUnknownTraits.has(trait)) return;
@@ -647,9 +706,20 @@
     balanceExponent: 1,
     lineup: {
       subObjectiveWeight: 0.5,
+      starterRoleWeights: {},
+      subRoleWeights: {},
       reserveObjectiveWeight: 0.25,
       signSynergy: true,
-      synergyTimeLimitSec: 300
+      synergyTimeLimitSec: 300,
+      // Outside hitters tire fastest, then the middle blockers, then the
+      // opposite; the setter and the libero are (almost) never replaced.
+      substitutionOrder: [
+        "Front Outside Hitter",
+        "Back Outside Hitter",
+        "Front Middle Blocker",
+        "Back Middle Blocker",
+        "Opposite"
+      ]
     },
     availability: {
       declineExceptionalMinGain: 5
@@ -712,17 +782,69 @@
     }
   }
   var REMOVED_SETTINGS = /* @__PURE__ */ new Set(["lineup.perfectSynergyWinPct"]);
-  var FREE_KEYS = /* @__PURE__ */ new Set(["roster.targetCounts", "recruitment.singletonTraitPositions"]);
+  var FREE_KEYS = /* @__PURE__ */ new Set(["lineup.starterRoleWeights", "lineup.subRoleWeights", "roster.targetCounts", "recruitment.singletonTraitPositions"]);
   function resolveSettings(override) {
     const s = clone(DEFAULT_SETTINGS);
     merge(s, override, "", FREE_KEYS);
     sanitizeLiberoPhases(s);
+    sanitizeSubstitutionOrder(s);
+    sanitizeStarterRoleWeights(s);
+    sanitizeSubRoleWeights(s);
     if (!(s.lineup.reserveObjectiveWeight < s.lineup.subObjectiveWeight && s.lineup.subObjectiveWeight < 1)) {
       console.warn(
         "\u26A0\uFE0F  settings.lineup: expected 0 < reserveObjectiveWeight < subObjectiveWeight < 1 (otherwise the bench may be preferred over the starters)."
       );
     }
     return s;
+  }
+  var STARTER_SLOTS = [
+    "Setter",
+    "Front Outside Hitter",
+    "Back Outside Hitter",
+    "Opposite",
+    "Front Middle Blocker",
+    "Back Middle Blocker",
+    "Libero"
+  ];
+  var ROLES = ["setter", "outsideHitter", "middleBlocker", "oppositeHitter", "libero"];
+  function sanitizeStarterRoleWeights(s) {
+    const out = {};
+    for (const [role, w] of Object.entries(s.lineup.starterRoleWeights)) {
+      if (!ROLES.includes(role) || typeof w !== "number" || !(w > 0 && w <= 3)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.starterRoleWeights.${role}: known role and number above 0 (at most 3) expected, ignored.`);
+        continue;
+      }
+      out[role] = w;
+      if (w <= s.lineup.subObjectiveWeight * (s.lineup.subRoleWeights[role] ?? 1)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.starterRoleWeights.${role}: a starter weighs no more than their substitute.`);
+      }
+    }
+    s.lineup.starterRoleWeights = out;
+  }
+  function sanitizeSubRoleWeights(s) {
+    const out = {};
+    for (const [role, w] of Object.entries(s.lineup.subRoleWeights)) {
+      if (!ROLES.includes(role) || typeof w !== "number" || !(w >= 0 && w <= 1)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.subRoleWeights.${role}: known role and number between 0 and 1 expected, ignored.`);
+        continue;
+      }
+      out[role] = w;
+      if (w * s.lineup.subObjectiveWeight <= s.lineup.reserveObjectiveWeight) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.subRoleWeights.${role}: the substitute weighs no more than an injury reserve.`);
+      }
+    }
+    s.lineup.subRoleWeights = out;
+  }
+  function sanitizeSubstitutionOrder(s) {
+    const out = [];
+    for (const slot of s.lineup.substitutionOrder) {
+      if (!STARTER_SLOTS.includes(slot)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.substitutionOrder: unknown slot "${slot}", ignored (expected one of ${STARTER_SLOTS.join(", ")}).`);
+      } else if (out.includes(slot)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.substitutionOrder: "${slot}" listed twice, kept once.`);
+      } else out.push(slot);
+    }
+    s.lineup.substitutionOrder = out;
   }
   function sanitizeLiberoPhases(s) {
     const l = s.libero;
@@ -748,7 +870,70 @@
   var onSettingsChange = [];
 
   var ROLE_NAMES = ["setter", "outsideHitter", "middleBlocker", "oppositeHitter", "libero"];
-  function normalizeParams(input) {
+  var isObj2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+  function deepMerge(base, over) {
+    if (!isObj2(base) || !isObj2(over)) return over === void 0 ? base : over;
+    const out = { ...base };
+    for (const [k, v] of Object.entries(over)) out[k] = deepMerge(base[k], v);
+    return out;
+  }
+  function resolveEvent(params, players) {
+    const mode = params.eventMode ?? "auto";
+    if (mode === "none") return null;
+    if (mode === "auto") return players ? detectEvent(players) : null;
+    const event = findEvent(mode);
+    if (!event) {
+      console.warn(`\u26A0\uFE0F  eventMode "${mode}": unknown event (known: auto, none, ${EVENTS.map((e) => e.id).join(", ")}) \u2014 no event values applied.`);
+    }
+    return event ?? null;
+  }
+  var TRAIT_STACKS = [];
+  function stackedTraitSum(bonuses) {
+    let sum = 0;
+    const grouped = /* @__PURE__ */ new Set();
+    for (const g of TRAIT_STACKS) {
+      const vals = bonuses.filter(([t]) => g.traits.includes(t)).map(([t, b]) => {
+        grouped.add(t);
+        return b;
+      }).sort((a, b) => b - a);
+      vals.forEach((b, i) => sum += i === 0 ? b : b * g.factor);
+    }
+    for (const [t, b] of bonuses) if (!grouped.has(t)) sum += b;
+    return sum;
+  }
+  function applyEvent(params, event) {
+    if (!event) {
+      params.activeEvent = null;
+      TRAIT_STACKS.length = 0;
+      return;
+    }
+    const ep = params.events?.[event.id];
+    if (!ep) {
+      console.warn(`\u26A0\uFE0F  ${event.name} roster: no "events.${event.id}" values in params.json \u2014 the event traits count 0.`);
+    }
+    const tw = params.traitWeight ?? 1;
+    const etw = ep?.traitWeight ?? 1;
+    for (const role of ROLE_NAMES) {
+      const cfg = params.roles[role];
+      for (const t of Object.keys(cfg.traitBonuses)) cfg.traitBonuses[t] = Math.round(cfg.traitBonuses[t] * tw * 100) / 100;
+      for (const [t, v] of Object.entries(ep?.roles?.[role]?.traitBonuses ?? {})) {
+        if (!event.traits.includes(t)) {
+          console.warn(`\u26A0\uFE0F  events.${event.id}.roles.${role}: "${t}" is not a trait of ${event.name} \u2014 ignored.`);
+          continue;
+        }
+        if (typeof v === "number") cfg.traitBonuses[t] = Math.round(v * etw * 100) / 100;
+      }
+    }
+    params.traitWeight = 1;
+    if (ep?.settings) params.settings = deepMerge(params.settings ?? {}, ep.settings);
+    const f = ep?.offensiveStackFactor ?? 1;
+    const factor = typeof f === "number" && f >= 0 && f <= 1 ? f : 1;
+    if (factor !== f) console.warn(`\u26A0\uFE0F  events.${event.id}.offensiveStackFactor: expected a number between 0 and 1 \u2014 1 used.`);
+    params.activeEvent = { id: event.id, name: event.name, offensiveStackFactor: factor };
+    TRAIT_STACKS.length = 0;
+    if (factor < 1) TRAIT_STACKS.push({ traits: event.offensiveTraits, factor });
+  }
+  function normalizeParams(input, players) {
     if (typeof input !== "object" || input === null) {
       throw new Error("invalid params.json: JSON object expected.");
     }
@@ -763,6 +948,7 @@
       cfg.traitBonuses ?? (cfg.traitBonuses = {});
       cfg.signBonuses ?? (cfg.signBonuses = {});
     }
+    applyEvent(params, resolveEvent(params, players));
     const tw = params.traitWeight ?? 1;
     if (tw !== 1) {
       for (const config of Object.values(params.roles)) {
@@ -771,6 +957,7 @@
         }
       }
     }
+    if (params.equalTraitWeight && !params.activeEvent) equalizeTraits(params);
     if (Object.values(params.roles.setter.signBonuses ?? {}).some((v) => v !== 0)) {
       console.warn("\u26A0\uFE0F  roles.setter.signBonuses: the setter activates no sign effect \u2014 ignored (see connectionBonus).");
     }
@@ -794,14 +981,14 @@
     applySettings(settings);
     return params;
   }
-  function parseParams(text) {
+  function parseParams(text, players) {
     let raw;
     try {
       raw = JSON.parse(text);
     } catch (e) {
       throw new Error(`params.json: invalid JSON (${e.message}).`);
     }
-    return normalizeParams(raw);
+    return normalizeParams(raw, players);
   }
   var MAX_TRAITS = 4;
   var REDUNDANT_TRAIT_GROUPS = [["Meteor Serve", "Float Serve"]];
@@ -815,8 +1002,28 @@
         for (const t of group) grouped.add(t);
       }
     }
+    for (const g of TRAIT_STACKS) {
+      const vals = Object.entries(traitBonuses).filter(([t]) => !grouped.has(t) && g.traits.includes(t)).map(([t, b]) => {
+        grouped.add(t);
+        return b;
+      }).sort((a, b) => b - a);
+      vals.forEach((b, i) => out.push(i === 0 ? b : b * g.factor));
+    }
     for (const [t, b] of Object.entries(traitBonuses)) if (!grouped.has(t)) out.push(b);
     return out;
+  }
+  function bestTraitTotal(traitBonuses) {
+    return nonRedundantBonuses(traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((s, b) => s + b, 0);
+  }
+  function equalizeTraits(params) {
+    const totals = ROLE_NAMES.map((r) => bestTraitTotal(params.roles[r].traitBonuses));
+    const rated = totals.filter((t) => t > 0);
+    const target = rated.reduce((s, t) => s + t, 0) / (rated.length || 1);
+    ROLE_NAMES.forEach((role, i) => {
+      if (totals[i] <= 0) return;
+      const bonuses = params.roles[role].traitBonuses;
+      for (const t of Object.keys(bonuses)) bonuses[t] *= target / totals[i];
+    });
   }
   function idealScore(config) {
     const weightSum = Object.values(config.statsWeights).reduce((a, b) => a + b, 0) || 1;
@@ -824,7 +1031,7 @@
       (sum, w) => sum + 99 * (w / weightSum),
       0
     );
-    const traitScore = nonRedundantBonuses(config.traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((sum, b) => sum + b, 0);
+    const traitScore = bestTraitTotal(config.traitBonuses);
     const signScore = Math.max(0, ...Object.values(config.signBonuses ?? {}));
     return statScore + traitScore + signScore;
   }
@@ -886,11 +1093,7 @@
         for (const t of owned) if (t !== best) suppressed.add(t);
       }
     }
-    for (const [trait, bonus] of Object.entries(config.traitBonuses)) {
-      if (!player.traits.includes(trait)) continue;
-      if (suppressed.has(trait)) continue;
-      traitScore += bonus;
-    }
+    traitScore = stackedTraitSum(Object.entries(config.traitBonuses).filter(([trait]) => player.traits.includes(trait) && !suppressed.has(trait)));
     const signScore = player.sign ? config.signBonuses?.[player.sign] ?? 0 : 0;
     return { statScore, traitScore, signScore };
   }
@@ -1458,6 +1661,14 @@
      * field the best possible reserve under the double domination
      * starter >= substitute >= reserve.
      */
+    /** Weight of a starter's score in the objective (default 1). */
+    static starterWeightOf(role) {
+      return SETTINGS.lineup.starterRoleWeights[role] ?? 1;
+    }
+    /** Weight of a substitute's score in the objective: λ × the role's multiplier (default 1). */
+    static subWeightOf(role) {
+      return SETTINGS.lineup.subObjectiveWeight * (SETTINGS.lineup.subRoleWeights[role] ?? 1);
+    }
     static get reserveObjectiveWeight() {
       return SETTINGS.lineup.reserveObjectiveWeight;
     }
@@ -1478,6 +1689,10 @@
      */
     static get synergyTimeLimitMs() {
       return SETTINGS.lineup.synergyTimeLimitSec * 1e3;
+    }
+    /** Order in which the starters are replaced during a set (see signChemistry.ts). */
+    static get substitutionOrder() {
+      return SETTINGS.lineup.substitutionOrder;
     }
     /** Clears the lineup cache (call when scores or settings change). */
     static clearCache() {
@@ -1568,8 +1783,11 @@
         starterDefs,
         subSlotDefs,
         _LineupBuilder.signSynergy,
+        _LineupBuilder.substitutionOrder,
         _LineupBuilder.subObjectiveWeight,
         _LineupBuilder.reserveObjectiveWeight,
+        subSlotDefs.map((d) => _LineupBuilder.subWeightOf(d.role)),
+        starterDefs.map((d) => _LineupBuilder.starterWeightOf(d.role)),
         Object.entries(pools).map(([r, pool]) => [r, pool.map((sp) => [sp.player.fullName, sp.score, sp.signScore, sp.player.sign])])
       ]);
       return { key: key2, pools };
@@ -1579,6 +1797,10 @@
     // 1 Setter · 2 Front OH · 3 Front MB · 4 Opposite · 5 Back OH · 6 Back MB,
     // then the Libero as 7. Sub-slots follow the same order so that
     // starters, bench and reserves line up visually.
+    /** Starter slots in the order of `SerializedLineup.starters`. */
+    static getFiveOneStarterDefs() {
+      return _LineupBuilder.FIVE_ONE_STARTERS.map((d) => ({ ...d }));
+    }
     static getFiveOneSubSlots() {
       return [
         { label: "Sub Setter", role: "setter", replacesSlot: "Setter" },
@@ -1609,7 +1831,6 @@
       const nS = starterDefs.length;
       const starterPools = starterDefs.map((d) => pools[d.role] ?? []);
       const nB = subSlotDefs.length;
-      const lambda = _LineupBuilder.subObjectiveWeight;
       const lambdaR = _LineupBuilder.reserveObjectiveWeight;
       const base = (sp) => sp.score - sp.signScore;
       const vars = {};
@@ -1629,7 +1850,7 @@
           const nm = sp.player.fullName;
           addPlayerCons(nm);
           vars[`xs_${nm}_${i}`] = {
-            obj: base(sp),
+            obj: _LineupBuilder.starterWeightOf(starterDefs[i].role) * base(sp),
             [`sl_${i}`]: 1,
             [`pl_${nm}`]: 1
           };
@@ -1640,7 +1861,7 @@
           const nm = sp.player.fullName;
           addPlayerCons(nm);
           vars[`xb_${nm}_${j}`] = {
-            obj: lambda * base(sp),
+            obj: _LineupBuilder.subWeightOf(subSlotDefs[j].role) * base(sp),
             [`su_${j}`]: 1,
             [`pl_${nm}`]: 1
           };
@@ -1738,7 +1959,7 @@
         let best = this.solveModel(starterDefs, subSlotDefs, pools);
         let synergyValue = 0;
         if (_LineupBuilder.signSynergy) {
-          ({ best, synergyValue } = this.optimizeSignSynergy(starterDefs, subSlotDefs, pools, best));
+          ({ best, synergyValue } = this.optimizeSignSynergy(starterDefs, subSlotDefs, pools, best, orderConstraints));
         }
         cached = { best, synergyValue };
         _LineupBuilder.cache.set(cacheKey, cached);
@@ -1783,70 +2004,76 @@
       this._lastReserves = reservesMap;
       return { lineup, usedPlayers: new Set(used), synergyValue: lineupChemValue(lineup) };
     }
-    // ─── Sign synergy: EXACT branch & bound ───────────────────────────────────
+    // ─── Sign synergy: branch & bound ─────────────────────────────────────────
     //
-    // Objective (the one a single starters + bench + reserve MILP would have):
-    //   F(S) = Σ starters' scores + C(S) + B(S)
-    //   C(S) = K·(connected attackers) − Σ sign bonus (signScore) of the
-    //          non-setter starters whose sign effect is inactive (the score
-    //          assumes it active); K = setter's connectionScore
-    //   B(S) : EXACT bench + reserve optimum with starters S fixed (λ·score +
-    //          substitute's entry chemistry: connections, minus their sign
-    //          bonus if inactive on entry; λᵣ·reserve score, player
-    //          uniqueness, substitute ≥ reserve domination).
-    // Chemistry depends on pairs of players (quadratic): linearized in the
-    // joint MILP, yalps does not terminate. We therefore IMPLICITLY enumerate all
-    // starter sets by branch & bound with valid upper bounds
-    // (optimal assignment without domination for remaining starters + bench +
-    // reserve, chemistry bound from the still-possible signs): the lineup
-    // kept is the global optimum of F (unless
-    // `synergyTimeLimitMs` is exceeded, reported by a warning).
-    optimizeSignSynergy(starterDefs, subSlotDefs, pools, base) {
+    // Objective:
+    //   F(S, B) = Σ w_role · starters' scores + C(S) + λ·Σ substitutes' scores
+    //             + λᵣ·Σ reserves' scores + λ · mean_k [C(S_k) − C(S)]
+    //   C(·)  = K·(connected attackers) − Σ sign bonus (signScore) of the
+    //           non-setter players whose sign effect is inactive (the score
+    //           assumes it active); K = setter's connectionScore
+    //   S_k   = court after the k first slots of
+    //           `settings.lineup.substitutionOrder` (each starter replaced by
+    //           their own substitute, substitutions accumulate, no return;
+    //           a slot without substitute leaves the court unchanged).
+    //   w_role = `settings.lineup.starterRoleWeights` (default 1), also on the lost
+    //           sign bonus in C(·).
+    // The starting 7 keeps a fixed weight of 1; the accumulated substitutions
+    // add their AVERAGE chemistry gain / loss once, weighted by λ like the
+    // substitutes' scores (all 7 players count, so a substitute that breaks
+    // the others' effects or links is penalised).
+    //
+    // Starters: branch & bound, valid upper bounds = optimal assignment
+    // without domination (remaining starters + bench + reserves, scores only)
+    // + chemistry bound (1 − λ)·Ĉ + λ·mean_k Ĉ_k, where Ĉ is the bound of
+    // C(S) (best sign still available per relation) and Ĉ_k the same bound
+    // with the k first slots of the order also open to every still-available
+    // player (≥ C(S_k)). Bench at each leaf: exact score-only optimum
+    // (assignment, then threshold branch & bound if the substitute ≥
+    // reserve domination is violated), then local search over the
+    // substitutes (see improveBench) with optimal reserves for each
+    // candidate bench. The bench part is
+    // thus a local optimum (checked against an exhaustive enumeration on
+    // small rosters, see tools/verifyLineup.ts).
+    optimizeSignSynergy(starterDefs, subSlotDefs, pools, base, orderConstraints) {
       const anySign = Object.values(pools).some((pool) => pool.some((sp) => sp.player.sign));
       if (!anySign || base.objective === -Infinity) return { best: base, synergyValue: 0 };
       const t0 = Date.now();
       const nS = starterDefs.length;
-      const nB = subSlotDefs.length;
       const lambda = _LineupBuilder.subObjectiveWeight;
       const lambdaR = _LineupBuilder.reserveObjectiveWeight;
       const slotIdx = new Map(starterDefs.map((d, i) => [d.slot, i]));
       const court = FIVE_ONE_COURT.map((slot) => slotIdx.get(slot)).filter((i) => i !== void 0);
       const crole = starterDefs.map((d) => courtRoleOf(d.role));
-      const subCrole = subSlotDefs.map((d) => courtRoleOf(d.role));
       const subOf = subSlotDefs.map((d) => slotIdx.get(d.replacesSlot) ?? -1);
+      const subSlotOf = /* @__PURE__ */ new Map();
+      subOf.forEach((i, j) => {
+        if (i >= 0) subSlotOf.set(i, j);
+      });
+      const subOrder = _LineupBuilder.substitutionOrder.map((slot) => slotIdx.get(slot)).filter((i) => i !== void 0 && court.includes(i));
+      const prefixOpen = subOrder.map((_, k) => starterDefs.map((_2, i) => subOrder.slice(0, k + 1).includes(i) && subSlotOf.has(i)));
       const connPts = (pools["setter"] ?? [])[0]?.connectionScore ?? 0;
       const names = [];
       const nameIdx = /* @__PURE__ */ new Map();
-      const signOfP = [];
       for (const pool of Object.values(pools)) {
         for (const sp of pool) {
           if (nameIdx.has(sp.player.fullName)) continue;
           nameIdx.set(sp.player.fullName, names.length);
           names.push(sp.player.fullName);
-          signOfP.push(sp.player.sign);
         }
       }
       const nP = names.length;
+      const idxOf = (sp) => nameIdx.get(sp.player.fullName);
       const roleScore = /* @__PURE__ */ new Map();
       for (const [role, pool] of Object.entries(pools)) {
-        roleScore.set(role, new Map(pool.map((sp) => [nameIdx.get(sp.player.fullName), sp])));
+        roleScore.set(role, new Map(pool.map((sp) => [idxOf(sp), sp])));
       }
-      const rolePts = /* @__PURE__ */ new Map();
-      for (const [role, pool] of Object.entries(pools)) {
-        const t = new Float64Array(13);
-        for (const sp of pool) t[signIndex(sp.player.sign)] = sp.signScore;
-        rolePts.set(role, t);
-      }
-      const ptsTable = (defs) => {
-        const t = new Float64Array(defs.length * 13);
-        defs.forEach((d, i) => {
-          if (courtRoleOf(d.role) !== "setter") t.set(rolePts.get(d.role) ?? new Float64Array(13), i * 13);
-        });
-        return t;
-      };
-      const starterPts = ptsTable(starterDefs);
-      const subPts = ptsTable(subSlotDefs);
-      const sg = (S2, i) => S2[i]?.player.sign ?? null;
+      const wS = starterDefs.map((d) => _LineupBuilder.starterWeightOf(d.role));
+      const starterPts = new Float64Array(nS * 13);
+      starterDefs.forEach((d, i) => {
+        if (courtRoleOf(d.role) === "setter") return;
+        for (const sp of pools[d.role] ?? []) starterPts[i * 13 + signIndex(sp.player.sign)] = wS[i] * sp.signScore;
+      });
       const chemBuf = new Int32Array(nS);
       const chemOfSigs = (sig) => {
         let value = 0;
@@ -1868,53 +2095,19 @@
       };
       const sigOf = (S2) => S2.map((sp) => sp ? signIndex(sp.player.sign) : -1);
       const starterChem = (S2) => chemOfSigs(sigOf(S2));
-      const entryValue = (S2, j, k) => {
-        const i = subOf[j];
-        if (i < 0 || !court.includes(i)) return 0;
-        let connections = 0;
-        let lost = 0;
-        const others = court.filter((t) => t !== i && S2[t]);
-        let subChem = 0;
-        for (const o of others) subChem += signAffinity(k, sg(S2, o));
-        const chemWithSub = (h) => {
-          let c = signAffinity(sg(S2, h), k);
-          for (const o of others) if (o !== h) c += signAffinity(sg(S2, h), sg(S2, o));
-          return c;
-        };
-        if (subCrole[j] === "setter") {
-          for (const h of others) {
-            if (crole[h] === "hitter" && sg(S2, h) && subChem + chemWithSub(h) >= SETTER_SYNERGY_THRESHOLD) connections++;
-          }
-        } else {
-          if (subChem < SIGN_ACTIVATION_THRESHOLD) lost = subPts[j * 13 + signIndex(k)];
-          const setter = others.find((t) => crole[t] === "setter");
-          if (subCrole[j] === "hitter" && setter !== void 0 && sg(S2, setter) && chemWithSub(setter) + subChem >= SETTER_SYNERGY_THRESHOLD) connections++;
+      const benchChem = (S2, B) => {
+        const sig = sigOf(S2);
+        const c0 = chemOfSigs(sig);
+        let sum = 0;
+        for (const i of subOrder) {
+          const j = subSlotOf.get(i);
+          const sub = j === void 0 ? null : B[j];
+          if (S2[i] && sub) sig[i] = signIndex(sub.player.sign);
+          sum += chemOfSigs(sig);
         }
-        return connPts * connections - lost;
+        return subOrder.length ? lambda * (sum / subOrder.length - c0) : 0;
       };
-      const bonusTable = (S2) => {
-        const cache = /* @__PURE__ */ new Map();
-        return (sign, j) => {
-          if (!sign) return 0;
-          const key2 = `${j}|${sign}`;
-          let v = cache.get(key2);
-          if (v === void 0) {
-            v = lambda * entryValue(S2, j, sign);
-            cache.set(key2, v);
-          }
-          return v;
-        };
-      };
-      const maxBonus = subSlotDefs.map((d, j) => {
-        const i = subOf[j];
-        if (i < 0 || !court.includes(i)) return 0;
-        const hitters = court.filter((t) => crole[t] === "hitter").length;
-        const connections = { setter: hitters, hitter: 1, libero: 0 }[subCrole[j]];
-        let gain = 0;
-        for (let k = 0; k < NO_SIGN; k++) gain = Math.max(gain, -subPts[j * 13 + k]);
-        return lambda * (connPts * connections + gain);
-      });
-      const assign = (used2, starterSlots, subBonus) => {
+      const assign = (used2, starterSlots) => {
         const cols = [];
         for (let p = 0; p < nP; p++) if (!used2.has(p)) cols.push(p);
         const rows = [
@@ -1925,9 +2118,7 @@
         const value = rows.map((row) => cols.map((p) => {
           const sp = roleScore.get(row.role)?.get(p);
           if (!sp) return null;
-          if (row.kind === "s") return sp.score;
-          if (row.kind === "b") return lambda * sp.score + subBonus(signOfP[p], row.idx);
-          return lambdaR * sp.score;
+          return (row.kind === "s" ? wS[row.idx] : row.kind === "b" ? _LineupBuilder.subWeightOf(row.role) : lambdaR) * sp.score;
         }));
         const { total, colOf } = maxAssignment(value, cols.length);
         const at = (kind, j) => {
@@ -1937,37 +2128,232 @@
         };
         return { total, at };
       };
+      const reservesFor = (inUse, B) => {
+        const thr = /* @__PURE__ */ new Map();
+        subSlotDefs.forEach((d, j) => thr.set(d.role, Math.min(thr.get(d.role) ?? Infinity, B[j]?.score ?? 0)));
+        const cols = [];
+        for (let p = 0; p < nP; p++) if (!inUse.has(p)) cols.push(p);
+        const value = subSlotDefs.map((d) => cols.map((p) => {
+          const sp = roleScore.get(d.role)?.get(p);
+          return sp && sp.score <= thr.get(d.role) ? lambdaR * sp.score : null;
+        }));
+        const { total, colOf } = maxAssignment(value, cols.length);
+        const reserves = subSlotDefs.map((d, j) => colOf[j] >= 0 ? roleScore.get(d.role).get(cols[colOf[j]]) : null);
+        return { total, reserves };
+      };
+      const slotsPerRole = /* @__PURE__ */ new Map();
+      for (const d of subSlotDefs) slotsPerRole.set(d.role, (slotsPerRole.get(d.role) ?? 0) + 1);
+      const benchValue = (S2, usedS, B, floor = -Infinity) => {
+        const inUse = new Set(usedS);
+        let subs = 0;
+        const thr = /* @__PURE__ */ new Map();
+        B.forEach((sp, j) => {
+          const role = subSlotDefs[j].role;
+          thr.set(role, Math.min(thr.get(role) ?? Infinity, sp?.score ?? 0));
+          if (sp) {
+            inUse.add(idxOf(sp));
+            subs += _LineupBuilder.subWeightOf(subSlotDefs[j].role) * sp.score;
+          }
+        });
+        const partial = subs + benchChem(S2, B);
+        if (floor > -Infinity) {
+          let ub = partial;
+          for (const [role, n] of slotsPerRole) {
+            const t = thr.get(role);
+            let left = n;
+            for (const sp of pools[role] ?? []) {
+              if (left === 0) break;
+              if (sp.score > t || inUse.has(idxOf(sp))) continue;
+              ub += lambdaR * sp.score;
+              left--;
+            }
+          }
+          if (ub <= floor) return { value: ub, reserves: null };
+        }
+        const r = reservesFor(inUse, B);
+        return { value: partial + r.total, reserves: r.reserves };
+      };
+      const improveBench = (S2, usedS, B0) => {
+        const nB = subSlotDefs.length;
+        const eligible = (j, sp) => roleScore.get(subSlotDefs[j].role)?.get(idxOf(sp));
+        const freeFor = (j, inB) => (pools[subSlotDefs[j].role] ?? []).filter((sp) => !usedS.has(idxOf(sp)) && !inB.has(idxOf(sp)));
+        const maximal = (C) => {
+          if (C.every(Boolean)) return true;
+          const inC = new Set(C.filter(Boolean).map((sp) => idxOf(sp)));
+          return C.every((sp, j) => sp || freeFor(j, inC).length === 0);
+        };
+        let B = [...B0];
+        let cur = benchValue(S2, usedS, B);
+        for (; ; ) {
+          let bestB = null;
+          let bestV = cur.value + 1e-9;
+          let bestR = cur;
+          const inB = new Set(B.filter(Boolean).map((sp) => idxOf(sp)));
+          const tryB = (C) => {
+            if (!maximal(C)) return;
+            const v = benchValue(S2, usedS, C, bestV);
+            if (v.reserves && v.value > bestV) {
+              bestV = v.value;
+              bestB = C;
+              bestR = v;
+            }
+          };
+          for (let j = 0; j < nB; j++) {
+            for (const sp of freeFor(j, inB)) {
+              const C = [...B];
+              C[j] = sp;
+              tryB(C);
+            }
+          }
+          for (let j = 0; j < nB; j++) {
+            for (let k = 0; k < nB; k++) {
+              if (j === k || !B[k]) continue;
+              const toJ = eligible(j, B[k]);
+              if (!toJ) continue;
+              if (j < k || !B[j]) {
+                const toK = B[j] ? eligible(k, B[j]) : null;
+                if (!B[j] || toK) {
+                  const C = [...B];
+                  C[j] = toJ;
+                  C[k] = toK ?? null;
+                  tryB(C);
+                }
+              }
+              if (subSlotDefs[j].role === subSlotDefs[k].role) continue;
+              const inC = new Set(inB);
+              if (B[j]) inC.delete(idxOf(B[j]));
+              for (const sp of freeFor(k, inC)) {
+                const C = [...B];
+                C[j] = toJ;
+                C[k] = eligible(k, sp);
+                tryB(C);
+              }
+            }
+          }
+          if (!bestB) break;
+          B = bestB;
+          cur = bestR;
+        }
+        return { subs: B, reserves: cur.reserves, value: cur.value };
+      };
+      const cand = starterDefs.map((d) => pools[d.role] ?? []);
+      const candIdx = cand.map((pool) => pool.map((sp) => ({ p: idxOf(sp), k: signIndex(sp.player.sign) })));
+      const availSigns = (used2) => candIdx.map((pool) => {
+        const seen = [];
+        for (const { p, k } of pool) if (!used2.has(p) && !seen.includes(k)) seen.push(k);
+        return seen;
+      });
+      const maxAff = new Int8Array(nS * 13);
+      const T = new Int32Array(nS);
+      const chemBound = (S2, fixed2, avail, open) => {
+        const isFixed = (i) => fixed2[i] && !open?.[i];
+        const sets = starterDefs.map((_, i) => {
+          const own = S2[i] ? signIndex(S2[i].player.sign) : -1;
+          if (isFixed(i)) return own >= 0 ? [own] : [];
+          if (fixed2[i] && own >= 0 && !avail[i].includes(own)) return [own, ...avail[i]];
+          return avail[i];
+        });
+        const free = starterDefs.map((_, i) => i).filter((i) => !isFixed(i) && sets[i].length > 0);
+        if (free.length <= 2) {
+          let bestU = -Infinity;
+          for (let i = 0; i < nS; i++) T[i] = S2[i] ? signIndex(S2[i].player.sign) : -1;
+          const rec = (k) => {
+            if (k === free.length) {
+              bestU = Math.max(bestU, chemOfSigs(T));
+              return;
+            }
+            for (const sign of sets[free[k]]) {
+              T[free[k]] = sign;
+              rec(k + 1);
+            }
+            T[free[k]] = -1;
+            rec(k + 1);
+          };
+          rec(0);
+          return bestU;
+        }
+        const present = court.filter((i) => sets[i].length > 0);
+        for (const o of present) {
+          for (let k = 0; k < 13; k++) {
+            let mx = -128;
+            for (const l of sets[o]) {
+              const v = AFFINITY[k * 13 + l];
+              if (v > mx) mx = v;
+            }
+            maxAff[o * 13 + k] = mx;
+          }
+        }
+        let value = 0;
+        let setter = -1;
+        for (const i of present) if (crole[i] === "setter") setter = i;
+        const chemUbOf = (m) => {
+          let bestC = -Infinity;
+          let act = isFixed(m) ? -Infinity : 0;
+          for (const k of sets[m]) {
+            if (k === NO_SIGN) {
+              act = Math.max(act, 0);
+              continue;
+            }
+            let c = 0;
+            for (const o of present) if (o !== m) c += maxAff[o * 13 + k];
+            if (c > bestC) bestC = c;
+            const pts = starterPts[m * 13 + k];
+            act = Math.max(act, c >= SIGN_ACTIVATION_THRESHOLD ? Math.max(0, -pts) : -pts);
+          }
+          return [bestC, act];
+        };
+        const setterUb = setter >= 0 ? chemUbOf(setter)[0] : -Infinity;
+        for (const m of present) {
+          if (crole[m] === "setter") continue;
+          const [c, act] = chemUbOf(m);
+          value += act;
+          if (crole[m] === "hitter" && setter >= 0 && setterUb + c >= SETTER_SYNERGY_THRESHOLD) value += connPts;
+        }
+        return value;
+      };
+      const statesBound = (S2, fixed2, avail) => prefixOpen.reduce((s, open) => s + chemBound(S2, fixed2, avail, open), 0) / prefixOpen.length;
+      const chemTermBound = (S2, fixed2, used2) => {
+        const avail = availSigns(used2);
+        const b0 = chemBound(S2, fixed2, avail);
+        return subOrder.length ? (1 - lambda) * b0 + lambda * statesBound(S2, fixed2, avail) : b0;
+      };
+      const canon = (S0) => {
+        const S2 = [...S0];
+        for (const { higher, lower } of orderConstraints) {
+          const hi = slotIdx.get(higher), lo = slotIdx.get(lower);
+          if (hi === void 0 || lo === void 0 || !S2[hi] || !S2[lo]) continue;
+          if (S2[hi].score < S2[lo].score) [S2[hi], S2[lo]] = [S2[lo], S2[hi]];
+        }
+        return S2;
+      };
       let best = base;
       let bestTotal = -Infinity;
       let bestS = base.starters;
-      const scoreSum = (S2) => S2.reduce((s, sp) => s + (sp?.score ?? 0), 0);
-      const usedOf = (S2) => new Set(S2.filter(Boolean).map((sp) => nameIdx.get(sp.player.fullName)));
-      const consider = (S2) => {
-        const starterPart = scoreSum(S2) + starterChem(S2);
-        const bonus = bonusTable(S2);
-        const a = assign(usedOf(S2), [], bonus);
-        if (starterPart + a.total <= bestTotal + 1e-9) return;
-        const subs = subSlotDefs.map((_, j) => a.at("b", j));
+      const scoreSum = (S2) => S2.reduce((s, sp, i) => s + wS[i] * (sp?.score ?? 0), 0);
+      const usedOf = (S2) => new Set(S2.filter(Boolean).map((sp) => idxOf(sp)));
+      const allFixed = new Array(nS).fill(true);
+      const consider = (S0) => {
+        const S2 = canon(S0);
+        const usedS = usedOf(S2);
+        const c0 = starterChem(S2);
+        const starterPart = scoreSum(S2) + c0;
+        const a = assign(usedS, []);
+        const chemUb = subOrder.length ? lambda * (statesBound(S2, allFixed, availSigns(usedS)) - c0) : 0;
+        if (starterPart + a.total + chemUb <= bestTotal + 1e-9) return;
+        let subs = subSlotDefs.map((_, j) => a.at("b", j));
         const reserves = subSlotDefs.map((_, j) => a.at("r", j));
         const dominated = subSlotDefs.every((dj, j) => subSlotDefs.every((dk, k) => dj.role !== dk.role || (subs[j]?.score ?? 0) >= (reserves[k]?.score ?? 0)));
-        let sol = { subs, reserves, objective: a.total };
-        if (!dominated) {
-          sol = this.solveBench(
-            subSlotDefs,
-            pools,
-            S2,
-            (sp, j) => bonus(sp.player.sign, j)
-          );
-        }
-        const total = starterPart + sol.objective;
+        if (!dominated) subs = this.solveBench(subSlotDefs, pools, S2, () => 0).subs;
+        const sol = improveBench(S2, usedS, subs);
+        const total = starterPart + sol.value;
         if (total > bestTotal + 1e-9) {
           bestTotal = total;
-          bestS = [...S2];
+          bestS = S2;
           best = {
-            starters: [...S2],
+            starters: S2,
             subs: sol.subs,
             reserves: sol.reserves,
-            objective: scoreSum(S2) + sol.objective
+            objective: scoreSum(S2) + sol.value
           };
         }
       };
@@ -1980,135 +2366,12 @@
       )) {
         consider(S2);
       }
-      const cand = starterDefs.map((d) => pools[d.role] ?? []);
       const prevSameRole = starterDefs.map((d, i) => starterDefs.findIndex((e, k) => k < i && e.role === d.role));
       const S = new Array(nS).fill(null);
       const fixed = new Array(nS).fill(false);
       const pick = new Array(nS).fill(-1);
       const used = /* @__PURE__ */ new Set();
-      const synergyBound = () => {
-        const signsOf = starterDefs.map((_, i) => {
-          if (fixed[i]) return S[i] ? [S[i].player.sign] : [];
-          const out = /* @__PURE__ */ new Set();
-          for (const sp of cand[i]) {
-            if (!used.has(nameIdx.get(sp.player.fullName))) out.add(sp.player.sign);
-          }
-          return [...out];
-        });
-        const free = starterDefs.map((_, i) => i).filter((i) => !fixed[i] && signsOf[i].length > 0);
-        if (free.length <= 2) {
-          let bestU = 0;
-          const T = sigOf(S);
-          const rec = (k) => {
-            if (k === free.length) {
-              bestU = Math.max(bestU, chemOfSigs(T));
-              return;
-            }
-            for (const sign of signsOf[free[k]]) {
-              T[free[k]] = signIndex(sign);
-              rec(k + 1);
-            }
-            T[free[k]] = -1;
-            rec(k + 1);
-          };
-          bestU = -Infinity;
-          rec(0);
-          return bestU;
-        }
-        let value = 0;
-        const present2 = court.filter((i) => signsOf[i].length > 0);
-        const chemUb = /* @__PURE__ */ new Map();
-        const actUb = /* @__PURE__ */ new Map();
-        for (const m of present2) {
-          let bestC = -Infinity;
-          let act = fixed[m] ? -Infinity : 0;
-          for (const k of signsOf[m]) {
-            if (!k) {
-              act = Math.max(act, 0);
-              continue;
-            }
-            let c = 0;
-            for (const o of present2) {
-              if (o === m) continue;
-              let mx = -Infinity;
-              for (const l of signsOf[o]) mx = Math.max(mx, signAffinity(k, l));
-              c += mx;
-            }
-            bestC = Math.max(bestC, c);
-            const pts = starterPts[m * 13 + signIndex(k)];
-            act = Math.max(act, c >= SIGN_ACTIVATION_THRESHOLD ? Math.max(0, -pts) : -pts);
-          }
-          chemUb.set(m, bestC);
-          actUb.set(m, act);
-        }
-        const setter = present2.find((i) => crole[i] === "setter");
-        for (const m of present2) {
-          if (crole[m] === "setter") continue;
-          value += actUb.get(m);
-          if (crole[m] === "hitter" && setter !== void 0 && chemUb.get(setter) + chemUb.get(m) >= SETTER_SYNERGY_THRESHOLD) value += connPts;
-        }
-        return value;
-      };
-      const bonusUb = new Float64Array(nB * 13);
-      const maxAff = new Int8Array(nS * 13);
-      const hasSign = new Array(nS);
-      const present = new Array(nS);
-      const signSets = new Array(nS);
-      const benchBonusBound = () => {
-        for (let o = 0; o < nS; o++) {
-          let set;
-          if (fixed[o]) set = S[o] ? [signIndex(S[o].player.sign)] : [];
-          else {
-            const seen = /* @__PURE__ */ new Set();
-            for (const sp of cand[o]) {
-              if (!used.has(nameIdx.get(sp.player.fullName))) seen.add(signIndex(sp.player.sign));
-            }
-            set = [...seen];
-          }
-          signSets[o] = set;
-          present[o] = set.length > 0;
-          hasSign[o] = set.some((l) => l !== NO_SIGN);
-          for (let k = 0; k < 13; k++) {
-            let mx = fixed[o] ? -Infinity : 0;
-            for (const l of set) mx = Math.max(mx, AFFINITY[k * 13 + l]);
-            maxAff[o * 13 + k] = present[o] ? mx : 0;
-          }
-        }
-        bonusUb.fill(0);
-        for (let j = 0; j < nB; j++) {
-          const i = subOf[j];
-          if (i < 0 || !court.includes(i)) continue;
-          const others = court.filter((t) => t !== i && present[t]);
-          for (let k = 0; k < NO_SIGN; k++) {
-            let value = 0;
-            let subChem = 0;
-            for (const o of others) subChem += maxAff[o * 13 + k];
-            const chemWithSubUb = (h) => {
-              let best2 = -Infinity;
-              for (const l of signSets[h]) {
-                if (l === NO_SIGN) continue;
-                let c = AFFINITY[l * 13 + k];
-                for (const o of others) if (o !== h) c += maxAff[o * 13 + l];
-                best2 = Math.max(best2, c);
-              }
-              return best2;
-            };
-            if (subCrole[j] === "setter") {
-              for (const h of others) {
-                if (crole[h] === "hitter" && hasSign[h] && subChem + chemWithSubUb(h) >= SETTER_SYNERGY_THRESHOLD) value += connPts;
-              }
-            } else {
-              const pts = subPts[j * 13 + k];
-              value += subChem >= SIGN_ACTIVATION_THRESHOLD ? Math.max(0, -pts) : -pts;
-              const setter = others.find((t) => crole[t] === "setter");
-              if (subCrole[j] === "hitter" && setter !== void 0 && hasSign[setter] && chemWithSubUb(setter) + subChem >= SETTER_SYNERGY_THRESHOLD) value += connPts;
-            }
-            bonusUb[j * 13 + k] = Math.min(maxBonus[j], lambda * value);
-          }
-        }
-        return (sign, j) => bonusUb[j * 13 + signIndex(sign)];
-      };
-      const assignBound = (fromSlot) => assign(used, Array.from({ length: nS - fromSlot }, (_, k) => fromSlot + k), benchBonusBound()).total;
+      const assignBound = (fromSlot) => assign(used, Array.from({ length: nS - fromSlot }, (_, k) => fromSlot + k)).total;
       let timedOut = false;
       let nodes = 0;
       const dfs = (i, partial) => {
@@ -2123,21 +2386,22 @@
         }
         const start2 = prevSameRole[i] >= 0 ? pick[prevSameRole[i]] + 1 : 0;
         const restAssign = assignBound(i + 1);
-        const rest = restAssign + synergyBound();
+        const rest = restAssign + chemTermBound(S, fixed, used);
         let any = false;
         for (let c = start2; c < cand[i].length; c++) {
           const sp = cand[i][c];
-          const p = nameIdx.get(sp.player.fullName);
+          const p = idxOf(sp);
           if (used.has(p)) continue;
           any = true;
-          if (partial + sp.score + rest <= bestTotal + 1e-9) break;
+          const pts = wS[i] * sp.score;
+          if (partial + pts + rest <= bestTotal + 1e-9) break;
           used.add(p);
           S[i] = sp;
           pick[i] = c;
           fixed[i] = true;
-          const syn = synergyBound();
-          if (partial + sp.score + restAssign + syn > bestTotal + 1e-9 && partial + sp.score + assignBound(i + 1) + syn > bestTotal + 1e-9) {
-            dfs(i + 1, partial + sp.score);
+          const syn = chemTermBound(S, fixed, used);
+          if (partial + pts + restAssign + syn > bestTotal + 1e-9 && partial + pts + assignBound(i + 1) + syn > bestTotal + 1e-9) {
+            dfs(i + 1, partial + pts);
           }
           used.delete(p);
           S[i] = null;
@@ -2209,7 +2473,8 @@
     }
     /**
      * EXACT bench + reserve optimum with FIXED starters. Objective: λ·score +
-     * entry synergy bonus (substitutes) + λᵣ·score (reserves);
+     * per-slot bonus (substitutes; 0 here: score-only starting bench of the
+     * chemistry local search) + λᵣ·score (reserves);
      * substitute ≥ reserve domination per role (empty substitute slot ⇒ no
      * reserve). No starter ≥ substitute domination: the
      * starters are chosen by the global objective (chemistry included), a
@@ -2225,7 +2490,6 @@
      * when scores are close.)
      */
     solveBench(subSlotDefs, pools, starters, bonus) {
-      const lambda = _LineupBuilder.subObjectiveWeight;
       const lambdaR = _LineupBuilder.reserveObjectiveWeight;
       const nB = subSlotDefs.length;
       const inS = new Set(starters.filter(Boolean).map((sp) => sp.player.fullName));
@@ -2240,7 +2504,7 @@
         for (const sp of list) row[colIdx.get(sp.player.fullName)] = sp;
         return row;
       });
-      const subVal = at.map((row, j) => row.map((sp) => sp ? lambda * sp.score + bonus(sp, j) : 0));
+      const subVal = at.map((row, j) => row.map((sp) => sp ? _LineupBuilder.subWeightOf(subSlotDefs[j].role) * sp.score + bonus(sp, j) : 0));
       const roles = [...new Set(subSlotDefs.map((d) => d.role))];
       const roleOf = subSlotDefs.map((d) => roles.indexOf(d.role));
       let best = {
@@ -2473,11 +2737,13 @@
   var params_default = {
     _comment: "World Aces roster analyst parameters \u2014 generated by the web editor. statsWeights: 0-10 per sub-stat (normalised, only ratios matter). traitBonuses / signBonuses: points added to the 0-99 stat score (a sign bonus only counts when the sign effect is active). setter.connectionBonus: points per attacker connected with the setter. traitWeight multiplies every traitBonus, signWeight every signBonus and the connectionBonus. settings: thresholds of the analysis.",
     traitWeight: 0.75,
+    equalTraitWeight: true,
     signWeight: 0.25,
     settings: {
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
+        subRoleWeights: { setter: 0.5, libero: 0.25 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,

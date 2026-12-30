@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – wishlist de recrutement
 // @namespace    peariforme.worldaces
-// @version      1.5.1.202612272041
+// @version      1.6.0.202612302338
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @description  Sur la page de recrutement : calcule la wishlist conseillée (3 rôles, 3 traits, 3 signes ; moteur public + nos params) à partir de l'effectif déjà chargé par la page, et remplit le formulaire au clic ; tu vérifies et tu cliques toi-même sur Save. Aucune requête vers le site, aucun en-tête lu.
@@ -45,7 +45,7 @@ function waWishlistBundle() {
   ));
 
   var require_heap = __commonJS({
-    "../../../tmp/up/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
+    "../../../tmp/engine/tools/roster_analyst/node_modules/heap/lib/heap.js"(exports, module) {
       (function() {
         var Heap2, defaultCmp, floor, heapify, heappop, heappush, heappushpop, heapreplace, insort, min, nlargest, nsmallest, updateItem, _siftdown, _siftup;
         floor = Math.floor, min = Math.min;
@@ -319,7 +319,7 @@ function waWishlistBundle() {
   });
 
   var require_heap2 = __commonJS({
-    "../../../tmp/up/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
+    "../../../tmp/engine/tools/roster_analyst/node_modules/heap/index.js"(exports, module) {
       module.exports = require_heap();
     }
   });
@@ -707,6 +707,8 @@ function waWishlistBundle() {
     balanceExponent: 1,
     lineup: {
       subObjectiveWeight: 0.5,
+      starterRoleWeights: {},
+      subRoleWeights: {},
       reserveObjectiveWeight: 0.25,
       signSynergy: true,
       synergyTimeLimitSec: 300,
@@ -781,12 +783,14 @@ function waWishlistBundle() {
     }
   }
   var REMOVED_SETTINGS = /* @__PURE__ */ new Set(["lineup.perfectSynergyWinPct"]);
-  var FREE_KEYS = /* @__PURE__ */ new Set(["roster.targetCounts", "recruitment.singletonTraitPositions"]);
+  var FREE_KEYS = /* @__PURE__ */ new Set(["lineup.starterRoleWeights", "lineup.subRoleWeights", "roster.targetCounts", "recruitment.singletonTraitPositions"]);
   function resolveSettings(override) {
     const s = clone(DEFAULT_SETTINGS);
     merge(s, override, "", FREE_KEYS);
     sanitizeLiberoPhases(s);
     sanitizeSubstitutionOrder(s);
+    sanitizeStarterRoleWeights(s);
+    sanitizeSubRoleWeights(s);
     if (!(s.lineup.reserveObjectiveWeight < s.lineup.subObjectiveWeight && s.lineup.subObjectiveWeight < 1)) {
       console.warn(
         "\u26A0\uFE0F  settings.lineup: expected 0 < reserveObjectiveWeight < subObjectiveWeight < 1 (otherwise the bench may be preferred over the starters)."
@@ -803,6 +807,35 @@ function waWishlistBundle() {
     "Back Middle Blocker",
     "Libero"
   ];
+  var ROLES = ["setter", "outsideHitter", "middleBlocker", "oppositeHitter", "libero"];
+  function sanitizeStarterRoleWeights(s) {
+    const out = {};
+    for (const [role, w] of Object.entries(s.lineup.starterRoleWeights)) {
+      if (!ROLES.includes(role) || typeof w !== "number" || !(w > 0 && w <= 3)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.starterRoleWeights.${role}: known role and number above 0 (at most 3) expected, ignored.`);
+        continue;
+      }
+      out[role] = w;
+      if (w <= s.lineup.subObjectiveWeight * (s.lineup.subRoleWeights[role] ?? 1)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.starterRoleWeights.${role}: a starter weighs no more than their substitute.`);
+      }
+    }
+    s.lineup.starterRoleWeights = out;
+  }
+  function sanitizeSubRoleWeights(s) {
+    const out = {};
+    for (const [role, w] of Object.entries(s.lineup.subRoleWeights)) {
+      if (!ROLES.includes(role) || typeof w !== "number" || !(w >= 0 && w <= 1)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.subRoleWeights.${role}: known role and number between 0 and 1 expected, ignored.`);
+        continue;
+      }
+      out[role] = w;
+      if (w * s.lineup.subObjectiveWeight <= s.lineup.reserveObjectiveWeight) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.subRoleWeights.${role}: the substitute weighs no more than an injury reserve.`);
+      }
+    }
+    s.lineup.subRoleWeights = out;
+  }
   function sanitizeSubstitutionOrder(s) {
     const out = [];
     for (const slot of s.lineup.substitutionOrder) {
@@ -925,6 +958,7 @@ function waWishlistBundle() {
         }
       }
     }
+    if (params.equalTraitWeight && !params.activeEvent) equalizeTraits(params);
     if (Object.values(params.roles.setter.signBonuses ?? {}).some((v) => v !== 0)) {
       console.warn("\u26A0\uFE0F  roles.setter.signBonuses: the setter activates no sign effect \u2014 ignored (see connectionBonus).");
     }
@@ -979,13 +1013,26 @@ function waWishlistBundle() {
     for (const [t, b] of Object.entries(traitBonuses)) if (!grouped.has(t)) out.push(b);
     return out;
   }
+  function bestTraitTotal(traitBonuses) {
+    return nonRedundantBonuses(traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((s, b) => s + b, 0);
+  }
+  function equalizeTraits(params) {
+    const totals = ROLE_NAMES.map((r) => bestTraitTotal(params.roles[r].traitBonuses));
+    const rated = totals.filter((t) => t > 0);
+    const target = rated.reduce((s, t) => s + t, 0) / (rated.length || 1);
+    ROLE_NAMES.forEach((role, i) => {
+      if (totals[i] <= 0) return;
+      const bonuses = params.roles[role].traitBonuses;
+      for (const t of Object.keys(bonuses)) bonuses[t] *= target / totals[i];
+    });
+  }
   function idealScore(config) {
     const weightSum = Object.values(config.statsWeights).reduce((a, b) => a + b, 0) || 1;
     const statScore = Object.values(config.statsWeights).reduce(
       (sum2, w) => sum2 + 99 * (w / weightSum),
       0
     );
-    const traitScore = nonRedundantBonuses(config.traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((sum2, b) => sum2 + b, 0);
+    const traitScore = bestTraitTotal(config.traitBonuses);
     const signScore = Math.max(0, ...Object.values(config.signBonuses ?? {}));
     return statScore + traitScore + signScore;
   }
@@ -1615,6 +1662,14 @@ function waWishlistBundle() {
      * field the best possible reserve under the double domination
      * starter >= substitute >= reserve.
      */
+    /** Weight of a starter's score in the objective (default 1). */
+    static starterWeightOf(role) {
+      return SETTINGS.lineup.starterRoleWeights[role] ?? 1;
+    }
+    /** Weight of a substitute's score in the objective: λ × the role's multiplier (default 1). */
+    static subWeightOf(role) {
+      return SETTINGS.lineup.subObjectiveWeight * (SETTINGS.lineup.subRoleWeights[role] ?? 1);
+    }
     static get reserveObjectiveWeight() {
       return SETTINGS.lineup.reserveObjectiveWeight;
     }
@@ -1732,6 +1787,8 @@ function waWishlistBundle() {
         _LineupBuilder.substitutionOrder,
         _LineupBuilder.subObjectiveWeight,
         _LineupBuilder.reserveObjectiveWeight,
+        subSlotDefs.map((d) => _LineupBuilder.subWeightOf(d.role)),
+        starterDefs.map((d) => _LineupBuilder.starterWeightOf(d.role)),
         Object.entries(pools).map(([r, pool]) => [r, pool.map((sp) => [sp.player.fullName, sp.score, sp.signScore, sp.player.sign])])
       ]);
       return { key: key2, pools };
@@ -1775,7 +1832,6 @@ function waWishlistBundle() {
       const nS = starterDefs.length;
       const starterPools = starterDefs.map((d) => pools[d.role] ?? []);
       const nB = subSlotDefs.length;
-      const lambda = _LineupBuilder.subObjectiveWeight;
       const lambdaR = _LineupBuilder.reserveObjectiveWeight;
       const base = (sp) => sp.score - sp.signScore;
       const vars = {};
@@ -1795,7 +1851,7 @@ function waWishlistBundle() {
           const nm = sp.player.fullName;
           addPlayerCons(nm);
           vars[`xs_${nm}_${i}`] = {
-            obj: base(sp),
+            obj: _LineupBuilder.starterWeightOf(starterDefs[i].role) * base(sp),
             [`sl_${i}`]: 1,
             [`pl_${nm}`]: 1
           };
@@ -1806,7 +1862,7 @@ function waWishlistBundle() {
           const nm = sp.player.fullName;
           addPlayerCons(nm);
           vars[`xb_${nm}_${j}`] = {
-            obj: lambda * base(sp),
+            obj: _LineupBuilder.subWeightOf(subSlotDefs[j].role) * base(sp),
             [`su_${j}`]: 1,
             [`pl_${nm}`]: 1
           };
@@ -1952,7 +2008,7 @@ function waWishlistBundle() {
     // ─── Sign synergy: branch & bound ─────────────────────────────────────────
     //
     // Objective:
-    //   F(S, B) = Σ starters' scores + C(S) + λ·Σ substitutes' scores
+    //   F(S, B) = Σ w_role · starters' scores + C(S) + λ·Σ substitutes' scores
     //             + λᵣ·Σ reserves' scores + λ · mean_k [C(S_k) − C(S)]
     //   C(·)  = K·(connected attackers) − Σ sign bonus (signScore) of the
     //           non-setter players whose sign effect is inactive (the score
@@ -1961,6 +2017,8 @@ function waWishlistBundle() {
     //           `settings.lineup.substitutionOrder` (each starter replaced by
     //           their own substitute, substitutions accumulate, no return;
     //           a slot without substitute leaves the court unchanged).
+    //   w_role = `settings.lineup.starterRoleWeights` (default 1), also on the lost
+    //           sign bonus in C(·).
     // The starting 7 keeps a fixed weight of 1; the accumulated substitutions
     // add their AVERAGE chemistry gain / loss once, weighted by λ like the
     // substitutes' scores (all 7 players count, so a substitute that breaks
@@ -2011,10 +2069,11 @@ function waWishlistBundle() {
       for (const [role, pool] of Object.entries(pools)) {
         roleScore.set(role, new Map(pool.map((sp) => [idxOf(sp), sp])));
       }
+      const wS = starterDefs.map((d) => _LineupBuilder.starterWeightOf(d.role));
       const starterPts = new Float64Array(nS * 13);
       starterDefs.forEach((d, i) => {
         if (courtRoleOf(d.role) === "setter") return;
-        for (const sp of pools[d.role] ?? []) starterPts[i * 13 + signIndex(sp.player.sign)] = sp.signScore;
+        for (const sp of pools[d.role] ?? []) starterPts[i * 13 + signIndex(sp.player.sign)] = wS[i] * sp.signScore;
       });
       const chemBuf = new Int32Array(nS);
       const chemOfSigs = (sig) => {
@@ -2060,7 +2119,7 @@ function waWishlistBundle() {
         const value = rows.map((row) => cols.map((p) => {
           const sp = roleScore.get(row.role)?.get(p);
           if (!sp) return null;
-          return (row.kind === "s" ? 1 : row.kind === "b" ? lambda : lambdaR) * sp.score;
+          return (row.kind === "s" ? wS[row.idx] : row.kind === "b" ? _LineupBuilder.subWeightOf(row.role) : lambdaR) * sp.score;
         }));
         const { total, colOf } = maxAssignment(value, cols.length);
         const at = (kind, j) => {
@@ -2094,7 +2153,7 @@ function waWishlistBundle() {
           thr.set(role, Math.min(thr.get(role) ?? Infinity, sp?.score ?? 0));
           if (sp) {
             inUse.add(idxOf(sp));
-            subs += lambda * sp.score;
+            subs += _LineupBuilder.subWeightOf(subSlotDefs[j].role) * sp.score;
           }
         });
         const partial = subs + benchChem(S2, B);
@@ -2271,7 +2330,7 @@ function waWishlistBundle() {
       let best = base;
       let bestTotal = -Infinity;
       let bestS = base.starters;
-      const scoreSum = (S2) => S2.reduce((s, sp) => s + (sp?.score ?? 0), 0);
+      const scoreSum = (S2) => S2.reduce((s, sp, i) => s + wS[i] * (sp?.score ?? 0), 0);
       const usedOf = (S2) => new Set(S2.filter(Boolean).map((sp) => idxOf(sp)));
       const allFixed = new Array(nS).fill(true);
       const consider = (S0) => {
@@ -2335,14 +2394,15 @@ function waWishlistBundle() {
           const p = idxOf(sp);
           if (used.has(p)) continue;
           any = true;
-          if (partial + sp.score + rest <= bestTotal + 1e-9) break;
+          const pts = wS[i] * sp.score;
+          if (partial + pts + rest <= bestTotal + 1e-9) break;
           used.add(p);
           S[i] = sp;
           pick[i] = c;
           fixed[i] = true;
           const syn = chemTermBound(S, fixed, used);
-          if (partial + sp.score + restAssign + syn > bestTotal + 1e-9 && partial + sp.score + assignBound(i + 1) + syn > bestTotal + 1e-9) {
-            dfs(i + 1, partial + sp.score);
+          if (partial + pts + restAssign + syn > bestTotal + 1e-9 && partial + pts + assignBound(i + 1) + syn > bestTotal + 1e-9) {
+            dfs(i + 1, partial + pts);
           }
           used.delete(p);
           S[i] = null;
@@ -2431,7 +2491,6 @@ function waWishlistBundle() {
      * when scores are close.)
      */
     solveBench(subSlotDefs, pools, starters, bonus) {
-      const lambda = _LineupBuilder.subObjectiveWeight;
       const lambdaR = _LineupBuilder.reserveObjectiveWeight;
       const nB = subSlotDefs.length;
       const inS = new Set(starters.filter(Boolean).map((sp) => sp.player.fullName));
@@ -2446,7 +2505,7 @@ function waWishlistBundle() {
         for (const sp of list) row[colIdx.get(sp.player.fullName)] = sp;
         return row;
       });
-      const subVal = at.map((row, j) => row.map((sp) => sp ? lambda * sp.score + bonus(sp, j) : 0));
+      const subVal = at.map((row, j) => row.map((sp) => sp ? _LineupBuilder.subWeightOf(subSlotDefs[j].role) * sp.score + bonus(sp, j) : 0));
       const roles = [...new Set(subSlotDefs.map((d) => d.role))];
       const roleOf = subSlotDefs.map((d) => roles.indexOf(d.role));
       let best = {
@@ -2731,11 +2790,13 @@ function waWishlistBundle() {
   var params_default = {
     _comment: "World Aces roster analyst parameters \u2014 generated by the web editor. statsWeights: 0-10 per sub-stat (normalised, only ratios matter). traitBonuses / signBonuses: points added to the 0-99 stat score (a sign bonus only counts when the sign effect is active). setter.connectionBonus: points per attacker connected with the setter. traitWeight multiplies every traitBonus, signWeight every signBonus and the connectionBonus. settings: thresholds of the analysis.",
     traitWeight: 0.75,
+    equalTraitWeight: true,
     signWeight: 0.25,
     settings: {
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
+        subRoleWeights: { setter: 0.5, libero: 0.25 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,
@@ -3401,7 +3462,7 @@ function waWishlistBundle() {
     const level = e.recruitLevel(lineup);
     const base = e.LineupBuilder.solveFiveOne(rankings);
     const defs = e.LineupBuilder.getFiveOneStarterDefs();
-    const sevenScore = (rk, names) => names.reduce((sum2, n, i) => sum2 + (n ? rk[defs[i].role].find((s) => s.player.fullName === n)?.score ?? 0 : 0), 0);
+    const sevenScore = (rk, names) => names.reduce((sum2, n, i) => sum2 + (n ? (e.LineupBuilder.starterWeightOf?.(defs[i].role) ?? 1) * (rk[defs[i].role].find((s) => s.player.fullName === n)?.score ?? 0) : 0), 0);
     const baseScore = sevenScore(rankings, base.starters);
     const fr = (x) => x.toFixed(1).replace(".", ",");
     return Object.keys(ROLE_CODE).map((role) => {
@@ -3423,7 +3484,7 @@ function waWishlistBundle() {
   }
   function adviseWishlist(e, csv, paramsJson) {
     const params = e.parseParams(JSON.stringify(paramsJson));
-    const recruitParams = e.parseParams(JSON.stringify(withoutExcludedTraits(paramsJson)));
+    const recruitParams = withoutExcludedTraits(params);
     const players = e.parseCSVText(csv);
     const avail = e.analyzeAvailability(players, params);
     const rankings = e.rankAll(avail.pool, params);

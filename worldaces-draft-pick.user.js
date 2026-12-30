@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – choix du draft
 // @namespace    peariforme.worldaces
-// @version      1.4.0.202612261459
+// @version      1.4.1.202612302338
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @description  Pendant le draft d'un event, affiche le joueur à prendre (score du moteur + chimie attendue, nos params ; surcouches Epic Ball et Boss Battle détectées par les traits ou les raretés). Calcul dans la page : aucune requête vers le site, aucun en-tête lu.
@@ -130,6 +130,8 @@
     balanceExponent: 1,
     lineup: {
       subObjectiveWeight: 0.5,
+      starterRoleWeights: {},
+      subRoleWeights: {},
       reserveObjectiveWeight: 0.25,
       signSynergy: true,
       synergyTimeLimitSec: 300,
@@ -204,12 +206,14 @@
     }
   }
   var REMOVED_SETTINGS = /* @__PURE__ */ new Set(["lineup.perfectSynergyWinPct"]);
-  var FREE_KEYS = /* @__PURE__ */ new Set(["roster.targetCounts", "recruitment.singletonTraitPositions"]);
+  var FREE_KEYS = /* @__PURE__ */ new Set(["lineup.starterRoleWeights", "lineup.subRoleWeights", "roster.targetCounts", "recruitment.singletonTraitPositions"]);
   function resolveSettings(override) {
     const s = clone(DEFAULT_SETTINGS);
     merge(s, override, "", FREE_KEYS);
     sanitizeLiberoPhases(s);
     sanitizeSubstitutionOrder(s);
+    sanitizeStarterRoleWeights(s);
+    sanitizeSubRoleWeights(s);
     if (!(s.lineup.reserveObjectiveWeight < s.lineup.subObjectiveWeight && s.lineup.subObjectiveWeight < 1)) {
       console.warn(
         "\u26A0\uFE0F  settings.lineup: expected 0 < reserveObjectiveWeight < subObjectiveWeight < 1 (otherwise the bench may be preferred over the starters)."
@@ -226,6 +230,35 @@
     "Back Middle Blocker",
     "Libero"
   ];
+  var ROLES = ["setter", "outsideHitter", "middleBlocker", "oppositeHitter", "libero"];
+  function sanitizeStarterRoleWeights(s) {
+    const out = {};
+    for (const [role, w] of Object.entries(s.lineup.starterRoleWeights)) {
+      if (!ROLES.includes(role) || typeof w !== "number" || !(w > 0 && w <= 3)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.starterRoleWeights.${role}: known role and number above 0 (at most 3) expected, ignored.`);
+        continue;
+      }
+      out[role] = w;
+      if (w <= s.lineup.subObjectiveWeight * (s.lineup.subRoleWeights[role] ?? 1)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.starterRoleWeights.${role}: a starter weighs no more than their substitute.`);
+      }
+    }
+    s.lineup.starterRoleWeights = out;
+  }
+  function sanitizeSubRoleWeights(s) {
+    const out = {};
+    for (const [role, w] of Object.entries(s.lineup.subRoleWeights)) {
+      if (!ROLES.includes(role) || typeof w !== "number" || !(w >= 0 && w <= 1)) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.subRoleWeights.${role}: known role and number between 0 and 1 expected, ignored.`);
+        continue;
+      }
+      out[role] = w;
+      if (w * s.lineup.subObjectiveWeight <= s.lineup.reserveObjectiveWeight) {
+        console.warn(`\u26A0\uFE0F  settings.lineup.subRoleWeights.${role}: the substitute weighs no more than an injury reserve.`);
+      }
+    }
+    s.lineup.subRoleWeights = out;
+  }
   function sanitizeSubstitutionOrder(s) {
     const out = [];
     for (const slot of s.lineup.substitutionOrder) {
@@ -419,6 +452,7 @@
         }
       }
     }
+    if (params.equalTraitWeight && !params.activeEvent) equalizeTraits(params);
     if (Object.values(params.roles.setter.signBonuses ?? {}).some((v) => v !== 0)) {
       console.warn("\u26A0\uFE0F  roles.setter.signBonuses: the setter activates no sign effect \u2014 ignored (see connectionBonus).");
     }
@@ -473,13 +507,26 @@
     for (const [t, b] of Object.entries(traitBonuses)) if (!grouped.has(t)) out.push(b);
     return out;
   }
+  function bestTraitTotal(traitBonuses) {
+    return nonRedundantBonuses(traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((s, b) => s + b, 0);
+  }
+  function equalizeTraits(params) {
+    const totals = ROLE_NAMES.map((r) => bestTraitTotal(params.roles[r].traitBonuses));
+    const rated = totals.filter((t) => t > 0);
+    const target = rated.reduce((s, t) => s + t, 0) / (rated.length || 1);
+    ROLE_NAMES.forEach((role, i) => {
+      if (totals[i] <= 0) return;
+      const bonuses = params.roles[role].traitBonuses;
+      for (const t of Object.keys(bonuses)) bonuses[t] *= target / totals[i];
+    });
+  }
   function idealScore(config) {
     const weightSum = Object.values(config.statsWeights).reduce((a, b) => a + b, 0) || 1;
     const statScore = Object.values(config.statsWeights).reduce(
       (sum, w) => sum + 99 * (w / weightSum),
       0
     );
-    const traitScore = nonRedundantBonuses(config.traitBonuses).sort((a, b) => b - a).slice(0, MAX_TRAITS).reduce((sum, b) => sum + b, 0);
+    const traitScore = bestTraitTotal(config.traitBonuses);
     const signScore = Math.max(0, ...Object.values(config.signBonuses ?? {}));
     return statScore + traitScore + signScore;
   }
@@ -643,11 +690,13 @@
   var params_default = {
     _comment: "World Aces roster analyst parameters \u2014 generated by the web editor. statsWeights: 0-10 per sub-stat (normalised, only ratios matter). traitBonuses / signBonuses: points added to the 0-99 stat score (a sign bonus only counts when the sign effect is active). setter.connectionBonus: points per attacker connected with the setter. traitWeight multiplies every traitBonus, signWeight every signBonus and the connectionBonus. settings: thresholds of the analysis.",
     traitWeight: 0.75,
+    equalTraitWeight: true,
     signWeight: 0.25,
     settings: {
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
+        subRoleWeights: { setter: 0.5, libero: 0.25 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,
@@ -1056,7 +1105,7 @@
     uniqueTraits: ["Empower"],
     benchTraitBonuses: { outsideHitter: { Martyr: 7 }, libero: { Martyr: 7 } },
     settings: {
-      lineup: { subObjectiveWeight: 0.8 }
+      lineup: { subObjectiveWeight: 0.8, subRoleWeights: { setter: 1, libero: 1 } }
     },
     roles: {
       setter: {
@@ -1367,7 +1416,7 @@
     };
   }
 
-  var ROLES = ["setter", "outsideHitter", "middleBlocker", "oppositeHitter", "libero"];
+  var ROLES2 = ["setter", "outsideHitter", "middleBlocker", "oppositeHitter", "libero"];
   var ROLE_SHORT = { setter: "S", outsideHitter: "OH", middleBlocker: "MB", oppositeHitter: "OP", libero: "L" };
   var ROLE_LABEL = {
     setter: "Passeur",
@@ -1418,7 +1467,7 @@
   var OVERACHIEVER_RARITIES = /* @__PURE__ */ new Set(["COMMON", "RARE", "LEGENDARY", "MYTHIC"]);
   var key = (s) => String(s ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_");
   var title = (s) => key(s).split("_").filter(Boolean).map((w) => w[0] + w.slice(1).toLowerCase()).join(" ");
-  var toRole = (s) => GAME_ROLE[key(s)] ?? (ROLES.includes(s) ? s : null);
+  var toRole = (s) => GAME_ROLE[key(s)] ?? (ROLES2.includes(s) ? s : null);
   function toPlayer(p) {
     const name = typeof p.name === "string" ? p.name : [p.name?.first, p.name?.last].filter(Boolean).join(" ");
     const stats = {};
@@ -1507,7 +1556,7 @@
     return v;
   }
   function evalTeam(units, ctx, multi, detail = false) {
-    const lists = ROLES.map((_, r) => units.map((u, i) => (multi ? u.elig[r] : u.role === r && u.elig[r]) ? i : -1).filter((i) => i >= 0).sort((a2, b) => units[b].elig[r].score - units[a2].elig[r].score));
+    const lists = ROLES2.map((_, r) => units.map((u, i) => (multi ? u.elig[r] : u.role === r && u.elig[r]) ? i : -1).filter((i) => i >= 0).sort((a2, b) => units[b].elig[r].score - units[a2].elig[r].score));
     const pick = new Array(7).fill(-1);
     let best = -Infinity;
     let bestPick = pick.slice();
@@ -1610,7 +1659,7 @@
   var LEVEL_PRIOR = 4;
   function provisional(team) {
     const out = [];
-    for (let r = 0; r < ROLES.length; r++) {
+    for (let r = 0; r < ROLES2.length; r++) {
       const base = (u) => u.elig[r].score - u.elig[r].signScore;
       out.push(...team.filter((u) => u.role === r && u.elig[r]).sort((a, b) => base(b) - base(a)).slice(0, STARTERS[r]));
     }
@@ -1652,7 +1701,7 @@
   function uniqOf(p, elig, engine) {
     const u = engine.uniqueTraits ?? [];
     if (!engine.traitValue || !u.some((t) => p.traits.includes(t))) return void 0;
-    return ROLES.map((r, i) => elig[i] ? u.map((t) => p.traits.includes(t) ? engine.traitValue(r, t) : 0) : null);
+    return ROLES2.map((r, i) => elig[i] ? u.map((t) => p.traits.includes(t) ? engine.traitValue(r, t) : 0) : null);
   }
   function decide(state, engine, options = {}) {
     const opt = { ...DEFAULT_DECIDE, ...options };
@@ -1673,8 +1722,8 @@
       if (!Object.keys(p.stats).length) warnings.push(`${p.name} : aucune stat dans le JSON.`);
       const roles = p.roles.length ? p.roles : draftRole ? [draftRole] : [];
       if (draftRole && !roles.includes(draftRole)) roles.push(draftRole);
-      const elig = ROLES.map((r) => roles.includes(r) ? engine.score(p, r) : null);
-      let role = draftRole ? ROLES.indexOf(draftRole) : -1;
+      const elig = ROLES2.map((r) => roles.includes(r) ? engine.score(p, r) : null);
+      let role = draftRole ? ROLES2.indexOf(draftRole) : -1;
       if (role < 0) role = elig.reduce((b, e, i) => e && (b < 0 || e.score > elig[b].score) ? i : b, -1);
       return { name: p.name, sign: (p.sign ? signIdx.get(p.sign) : void 0) ?? NO_SIGN2, role, elig, uniq: uniqOf(p, elig, engine) };
     };
@@ -1712,12 +1761,12 @@
       const normal = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
       const synth = (r, level) => {
         const sign = Math.floor(rand() * engine.signs.length);
-        const signScore = r === 0 ? 0 : engine.signScore(ROLES[r], engine.signs[sign]);
-        const elig = ROLES.map(() => null);
+        const signScore = r === 0 ? 0 : engine.signScore(ROLES2[r], engine.signs[sign]);
+        const elig = ROLES2.map(() => null);
         elig[r] = { score: mean + level + sd * normal() + signScore, signScore };
         return { name: "", sign, role: r, elig };
       };
-      const packs = future.map((role, j) => role ? [0, 1, 2, 3].map(() => synth(ROLES.indexOf(role), futureLevels[j])) : ROLES.map((_, r) => synth(r, futureLevels[j])));
+      const packs = future.map((role, j) => role ? [0, 1, 2, 3].map(() => synth(ROLES2.indexOf(role), futureLevels[j])) : ROLES2.map((_, r) => synth(r, futureLevels[j])));
       cands.forEach((c, i) => {
         const team2 = [...squad, c];
         packs.forEach((pack, j) => {
@@ -1747,7 +1796,7 @@
       }
       return {
         player: state.choices[i],
-        role: ROLES[c.role],
+        role: ROLES2[c.role],
         score: c.elig[c.role].score,
         value: means[i],
         delta: means[i] - means[top],
@@ -1836,6 +1885,7 @@
     const tw = typeof out.traitWeight === "number" ? out.traitWeight : 1;
     const otw = overlay.traitWeight ?? 1;
     out.traitWeight = 1;
+    delete out.equalTraitWeight;
     for (const cfg of Object.values(out.roles ?? {})) {
       for (const t of Object.keys(cfg.traitBonuses ?? {})) cfg.traitBonuses[t] = Math.round(cfg.traitBonuses[t] * tw * 100) / 100;
     }
