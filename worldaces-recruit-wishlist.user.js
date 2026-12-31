@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – wishlist de recrutement
 // @namespace    peariforme.worldaces
-// @version      1.6.0.202612302338
+// @version      1.7.0.202612310001
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-recruit-wishlist.user.js
 // @description  Sur la page de recrutement : calcule la wishlist conseillée (3 rôles, 3 traits, 3 signes ; moteur public + nos params) à partir de l'effectif déjà chargé par la page, et remplit le formulaire au clic ; tu vérifies et tu cliques toi-même sur Save. Aucune requête vers le site, aucun en-tête lu.
@@ -2796,7 +2796,8 @@ function waWishlistBundle() {
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
-        subRoleWeights: { setter: 0.5, libero: 0.25 },
+        subRoleWeights: { setter: 0.5, middleBlocker: 0.5, libero: 0.25 },
+        starterRoleWeights: { setter: 1.2, outsideHitter: 1.1, middleBlocker: 0.7, oppositeHitter: 1.1, libero: 1.2 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,

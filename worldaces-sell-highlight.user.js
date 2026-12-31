@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – joueurs à vendre
 // @namespace    peariforme.worldaces
-// @version      1.2.0.202612302338
+// @version      1.2.1.202612310001
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-sell-highlight.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-sell-highlight.user.js
 // @description  Sur la page de ton équipe : surligne les joueurs à vendre conseillés par le moteur public avec nos params (même calcul que la section « joueurs à vendre » du rapport), à partir de l'effectif déjà chargé par la page. Lecture seule : aucune requête vers le site, aucun clic, aucun en-tête lu.
@@ -2743,7 +2743,8 @@
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
-        subRoleWeights: { setter: 0.5, libero: 0.25 },
+        subRoleWeights: { setter: 0.5, middleBlocker: 0.5, libero: 0.25 },
+        starterRoleWeights: { setter: 1.2, outsideHitter: 1.1, middleBlocker: 0.7, oppositeHitter: 1.1, libero: 1.2 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,

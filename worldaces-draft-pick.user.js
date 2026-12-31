@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – choix du draft
 // @namespace    peariforme.worldaces
-// @version      1.4.1.202612302338
+// @version      1.4.2.202612310001
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-draft-pick.user.js
 // @description  Pendant le draft d'un event, affiche le joueur à prendre (score du moteur + chimie attendue, nos params ; surcouches Epic Ball et Boss Battle détectées par les traits ou les raretés). Calcul dans la page : aucune requête vers le site, aucun en-tête lu.
@@ -696,7 +696,8 @@
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
-        subRoleWeights: { setter: 0.5, libero: 0.25 },
+        subRoleWeights: { setter: 0.5, middleBlocker: 0.5, libero: 0.25 },
+        starterRoleWeights: { setter: 1.2, outsideHitter: 1.1, middleBlocker: 0.7, oppositeHitter: 1.1, libero: 1.2 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,
@@ -1105,7 +1106,7 @@
     uniqueTraits: ["Empower"],
     benchTraitBonuses: { outsideHitter: { Martyr: 7 }, libero: { Martyr: 7 } },
     settings: {
-      lineup: { subObjectiveWeight: 0.8, subRoleWeights: { setter: 1, libero: 1 } }
+      lineup: { subObjectiveWeight: 0.8, subRoleWeights: { setter: 1, middleBlocker: 1, libero: 1 }, starterRoleWeights: { setter: 1, outsideHitter: 1, middleBlocker: 1, oppositeHitter: 1, libero: 1 } }
     },
     roles: {
       setter: {

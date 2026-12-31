@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.9.0.202612302338
+// @version      1.10.0.202612310001
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -2644,7 +2644,8 @@ function waLineupBundle() {
       balanceExponent: 0.5,
       lineup: {
         subObjectiveWeight: 0.6,
-        subRoleWeights: { setter: 0.5, libero: 0.25 },
+        subRoleWeights: { setter: 0.5, middleBlocker: 0.5, libero: 0.25 },
+        starterRoleWeights: { setter: 1.2, outsideHitter: 1.1, middleBlocker: 0.7, oppositeHitter: 1.1, libero: 1.2 },
         reserveObjectiveWeight: 0.1,
         signSynergy: true,
         synergyTimeLimitSec: 300,
@@ -3055,7 +3056,7 @@ function waLineupBundle() {
     uniqueTraits: ["Empower"],
     benchTraitBonuses: { outsideHitter: { Martyr: 7 }, libero: { Martyr: 7 } },
     settings: {
-      lineup: { subObjectiveWeight: 0.8, subRoleWeights: { setter: 1, libero: 1 } }
+      lineup: { subObjectiveWeight: 0.8, subRoleWeights: { setter: 1, middleBlocker: 1, libero: 1 }, starterRoleWeights: { setter: 1, outsideHitter: 1, middleBlocker: 1, oppositeHitter: 1, libero: 1 } }
     },
     roles: {
       setter: {
@@ -5063,7 +5064,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )), "1.9.0");
+  )), "1.10.0");
 })();
 }
 waLineupBundle();
