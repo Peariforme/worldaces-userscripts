@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.11.0.202701021929
+// @version      1.12.0.202701021951
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -4347,31 +4347,56 @@ function waLineupBundle() {
     "stamina",
     "reflex"
   ];
-  var MAIN = ["ATTACK", "SETTING", "RECEPTION", "SERVE", "BLOCK", "STAMINA"];
+  var FOCUS_STATS = {
+    SET: ["setting", "overhand", "bump", "quick", "attack"],
+    RECEIVE: ["reception", "bump", "overhand", "defense", "reflex", "focus"],
+    ATTACK: ["spike", "quick", "power", "awareness", "attack", "back attack", "focus"],
+    BLOCK: ["block", "commit block", "read block", "focus", "reflex", "defense"],
+    STAMINA: ["stamina"]
+  };
+  var trained = (focus) => FOCUS_STATS[focus ?? ""] ?? SUB;
+  var gapOf = (p, k) => Number(p[k]) > 0 ? Math.max(0, 99 - Number(p[k])) : 0;
   function trainingRoom(p, a = TRAINING_ASSUMPTIONS) {
     if (p.progress && p.progress !== "Improving") return 0;
     const seasons = a.lastAge - (Number(p.age) || 0);
     if (seasons <= 0) return 0;
     const total = SUB.reduce((s, k) => s + (Number(p[k]) || 0), 0);
     const ceiling = a.ceiling[String(p.rarity ?? "").toUpperCase()] ?? total;
-    return Math.max(0, Math.min(ceiling - total, seasons * a.growthPerSeason));
+    return Math.max(0, Math.min(ceiling - total, seasons * a.growthPerSeason, SUB.reduce((s, k) => s + gapOf(p, k), 0)));
   }
-  function atPotential(p) {
-    const each = trainingRoom(p) / SUB.length;
+  function atPotential(p, focus) {
     const out = Object.assign(Object.create(Object.getPrototypeOf(p)), p);
-    for (const k of [...SUB, ...MAIN]) if (Number(p[k]) > 0) out[k] = Math.min(99, Number(p[k]) + each);
+    const stats = trained(focus);
+    for (let left = trainingRoom(p); left > 1e-9; left--) {
+      const open = SUB.filter((k) => gapOf(out, k) > 1e-9);
+      if (!open.length) break;
+      const point = Math.min(1, left), add = /* @__PURE__ */ new Map();
+      const give = (k, v) => add.set(k, (add.get(k) ?? 0) + v);
+      for (const k of stats) {
+        if (gapOf(out, k) > 1e-9) give(k, point / stats.length);
+        else for (const o of open) give(o, point / stats.length / open.length);
+      }
+      for (const [k, v] of add) out[k] = Math.min(99, Number(out[k]) + v);
+    }
     return out;
   }
-  var keepsStarting = (p) => Number(p.age) >= KEEP_AGES.min && Number(p.age) <= KEEP_AGES.max && trainingRoom(p) > 0;
-  function trainingRankings(rankAll2, pool, prm, keep = /* @__PURE__ */ new Map()) {
-    const today = rankAll2(pool, prm);
-    const later = rankAll2(pool.map(atPotential), prm);
+  function usefulGains(rankAll2, pool, prm, focus) {
+    const best = (r) => {
+      const m = /* @__PURE__ */ new Map();
+      for (const list of Object.values(r)) for (const s of list) m.set(s.player.fullName, Math.max(m.get(s.player.fullName) ?? -Infinity, s.score));
+      return m;
+    };
+    const today = best(rankAll2(pool, prm)), later = best(rankAll2(pool.map((p) => atPotential(p, focus)), prm));
+    return new Map([...today].map(([n, v]) => [n, Math.max(0, (later.get(n) ?? v) - v)]));
+  }
+  var KEEP_MIN_GAIN = 1;
+  var keepsStarting = (p, gain) => Number(p.age) >= KEEP_AGES.min && Number(p.age) <= KEEP_AGES.max && gain >= KEEP_MIN_GAIN;
+  function trainingRankings(today, gains, keep = /* @__PURE__ */ new Map()) {
     const out = {};
     for (const role of Object.keys(today)) {
-      const potential = new Map(later[role].map((s) => [s.player.fullName, s.score]));
       out[role] = today[role].map((s) => {
-        const gain = Math.max(0, (potential.get(s.player.fullName) ?? s.score) - s.score);
-        return { ...s, score: s.score + (trainingRoom(s.player) > 0 ? TRAINING_GAIN_WEIGHT * gain : -DONE_MALUS) + (keep.get(s.player.fullName) === role ? KEEP_BONUS : 0) };
+        const gain = gains.get(s.player.fullName) ?? 0;
+        return { ...s, score: s.score + (gain > 0 ? TRAINING_GAIN_WEIGHT * gain : -DONE_MALUS) + (keep.get(s.player.fullName) === role ? KEEP_BONUS : 0) };
       }).sort((a, b) => b.score - a.score);
     }
     return out;
@@ -4427,7 +4452,7 @@ function waLineupBundle() {
       ...p.focus !== void 0 && p.focus !== "" ? { focus: Number(p.focus) || 0 } : {}
     };
   }
-  function computePlan(e, players, paramsJson, overlay, options = {}, positions, mode = "best") {
+  function computePlan(e, players, paramsJson, overlay, options = {}, positions, mode = "best", focus) {
     const notes = [];
     const merged = overlay ? mergeEventParams(paramsJson, overlay) : structuredClone(paramsJson);
     const comp = overlay?.plan?.compositionTraitBonuses ?? {};
@@ -4450,15 +4475,16 @@ function waLineupBundle() {
     const imposed = training || overlay ? { rankings: today, applied: [] } : imposeRoles(today);
     for (const name of imposed.applied) notes.push(`poste impos\xE9 : ${name} (${ROLE_LABEL[IMPOSED_ROLES[name]] ?? IMPOSED_ROLES[name]}).`);
     const keep = /* @__PURE__ */ new Map();
+    const gains = training ? usefulGains(e.rankAll, pool, prm, focus) : /* @__PURE__ */ new Map();
     if (training) {
       const basePool = e.analyzeAvailability(players, prm).pool.filter((p) => p.position !== "Academy");
       const base2 = new e.LineupBuilder(imposeRoles(e.rankAll(basePool, prm)).rankings).buildFiveOneLineup().lineup;
       for (const d of e.LineupBuilder.getFiveOneSubSlots()) {
         const p = base2[d.replacesSlot]?.player;
-        if (p && keepsStarting(p)) keep.set(p.fullName, d.role);
+        if (p && keepsStarting(p, gains.get(p.fullName) ?? 0)) keep.set(p.fullName, d.role);
       }
     }
-    const lb = new e.LineupBuilder(training ? trainingRankings(e.rankAll, pool, prm, keep) : imposed.rankings);
+    const lb = new e.LineupBuilder(training ? trainingRankings(today, gains, keep) : imposed.rankings);
     const { lineup } = lb.buildFiveOneLineup();
     const subSlots = e.LineupBuilder.getFiveOneSubSlots();
     const subs = lb.getSubstitutes(lineup, subSlots);
@@ -4469,6 +4495,7 @@ function waLineupBundle() {
         subs[j] = { ...subs[j], sub: real(subs[j].sub, d.role), reserve: real(subs[j].reserve, d.role) };
       }
       notes.push("entra\xEEnement : titulaires choisis pour leur marge de progression (points de stats encore \xE0 gagner, estim\xE9s) : " + ENGINE_SLOTS.filter((s) => lineup[s]).map((s) => `${lineup[s].player.fullName} ${Math.round(trainingRoom(lineup[s].player))}`).join(", ") + ".");
+      notes.push(focus && FOCUS_STATS[focus] ? `entra\xEEnement : gains compt\xE9s sur les stats du focus du coach (${focus} : ${FOCUS_STATS[focus].join(", ")} ; au hasard ailleurs quand l'une est \xE0 99).` : `entra\xEEnement : focus du coach ${focus ? focus + " jamais mesur\xE9" : "inconnu"}, marge compt\xE9e sur toutes les stats.`);
       if (keep.size) notes.push("entra\xEEnement : titulaires de Base de 21 \xE0 26 ans qui progressent encore, gard\xE9s : " + [...keep.keys()].join(", ") + ".");
     }
     for (const [a, b] of SUB_PAIRS) {
@@ -4663,6 +4690,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
           ...typeof v.id === "string" ? { team: {
             id: v.id,
             club: !!data?.scout,
+            ...typeof data?.coach?.trainingFocus === "string" ? { focus: data.coach.trainingFocus } : {},
             academyRoom: academy.length < Number(data?.academy?.capacity ?? 0),
             // Cité n'importe où dans une config, réserve de blessure comprise : ça suffit à fermer l'Academy
             // (CHO, 27/12/2026 : Harto, seulement réserve dans Base, n'est plus dans la liste des éligibles).
@@ -4686,7 +4714,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
         overlays2,
         job.event ? raritiesOf(players.map((p2) => p2.rarity)) : []
       );
-      const { res, notes, kept, aligned } = computeForAcademy(job.young ?? [], job.mode ?? "best", (without, mode) => computePlan(e, players.filter((p2) => !without.has(p2.fullName)), withPageTimeLimit(params), overlay, {}, positions, mode));
+      const { res, notes, kept, aligned } = computeForAcademy(job.young ?? [], job.mode ?? "best", (without, mode) => computePlan(e, players.filter((p2) => !without.has(p2.fullName)), withPageTimeLimit(params), overlay, {}, positions, mode, job.focus));
       if (out.length) notes.push("laiss\xE9s de c\xF4t\xE9 : " + out.join(", ") + ".");
       if (unknown.length) notes.push("\u26A0\uFE0F joueurs \xE0 laisser de c\xF4t\xE9 introuvables : " + unknown.join(", ") + ".");
       const p = res.plan;
@@ -4859,6 +4887,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
         event: s.key.startsWith("event:"),
         mode,
         out: training ? outs[s.key] ?? "" : "",
+        focus: s.team?.focus,
         young: youngCandidates(s, academyState).map(fullName),
         serve: Object.fromEntries([...s.roster, ...s.academy].flatMap((p) => typeof p.serveTendency === "number" ? [[fullName(p), p.serveTendency]] : [])),
         serveEst: estimatesByName(estimates, everyone(s))
@@ -5078,7 +5107,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )), "1.11.0");
+  )), "1.12.0");
 })();
 }
 waLineupBundle();
