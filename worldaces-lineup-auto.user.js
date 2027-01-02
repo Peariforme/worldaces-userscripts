@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WorldAces – lineup tout-en-un
 // @namespace    peariforme.worldaces
-// @version      1.10.0.202612310001
+// @version      1.11.0.202701021929
 // @updateURL    https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @downloadURL  https://raw.githubusercontent.com/Peariforme/worldaces-userscripts/main/worldaces-lineup-auto.user.js
 // @description  Sur l'écran de formation : calcule la lineup idéale (moteur public + nos params) et le plan complet à partir de l'effectif déjà chargé par la page, puis le charge dans l'écran ; tu vérifies et tu enregistres toi-même. Aucune requête vers le site, aucun en-tête lu.
@@ -4323,6 +4323,9 @@ function waLineupBundle() {
   };
 
   var TRAINING_GAIN_WEIGHT = 3;
+  var KEEP_AGES = { min: 21, max: 26 };
+  var KEEP_BONUS = 60;
+  var TRAINING_ASSUMPTIONS = { ...ASSUMPTIONS, ceiling: { ...ASSUMPTIONS.ceiling, MYTHIC: 1546 } };
   var DONE_MALUS = 60;
   var SUB = [
     "setting",
@@ -4345,7 +4348,7 @@ function waLineupBundle() {
     "reflex"
   ];
   var MAIN = ["ATTACK", "SETTING", "RECEPTION", "SERVE", "BLOCK", "STAMINA"];
-  function trainingRoom(p, a = ASSUMPTIONS) {
+  function trainingRoom(p, a = TRAINING_ASSUMPTIONS) {
     if (p.progress && p.progress !== "Improving") return 0;
     const seasons = a.lastAge - (Number(p.age) || 0);
     if (seasons <= 0) return 0;
@@ -4359,7 +4362,8 @@ function waLineupBundle() {
     for (const k of [...SUB, ...MAIN]) if (Number(p[k]) > 0) out[k] = Math.min(99, Number(p[k]) + each);
     return out;
   }
-  function trainingRankings(rankAll2, pool, prm) {
+  var keepsStarting = (p) => Number(p.age) >= KEEP_AGES.min && Number(p.age) <= KEEP_AGES.max && trainingRoom(p) > 0;
+  function trainingRankings(rankAll2, pool, prm, keep = /* @__PURE__ */ new Map()) {
     const today = rankAll2(pool, prm);
     const later = rankAll2(pool.map(atPotential), prm);
     const out = {};
@@ -4367,7 +4371,7 @@ function waLineupBundle() {
       const potential = new Map(later[role].map((s) => [s.player.fullName, s.score]));
       out[role] = today[role].map((s) => {
         const gain = Math.max(0, (potential.get(s.player.fullName) ?? s.score) - s.score);
-        return { ...s, score: s.score + (trainingRoom(s.player) > 0 ? TRAINING_GAIN_WEIGHT * gain : -DONE_MALUS) };
+        return { ...s, score: s.score + (trainingRoom(s.player) > 0 ? TRAINING_GAIN_WEIGHT * gain : -DONE_MALUS) + (keep.get(s.player.fullName) === role ? KEEP_BONUS : 0) };
       }).sort((a, b) => b.score - a.score);
     }
     return out;
@@ -4445,7 +4449,16 @@ function waLineupBundle() {
     const today = e.rankAll(pool, prm);
     const imposed = training || overlay ? { rankings: today, applied: [] } : imposeRoles(today);
     for (const name of imposed.applied) notes.push(`poste impos\xE9 : ${name} (${ROLE_LABEL[IMPOSED_ROLES[name]] ?? IMPOSED_ROLES[name]}).`);
-    const lb = new e.LineupBuilder(training ? trainingRankings(e.rankAll, pool, prm) : imposed.rankings);
+    const keep = /* @__PURE__ */ new Map();
+    if (training) {
+      const basePool = e.analyzeAvailability(players, prm).pool.filter((p) => p.position !== "Academy");
+      const base2 = new e.LineupBuilder(imposeRoles(e.rankAll(basePool, prm)).rankings).buildFiveOneLineup().lineup;
+      for (const d of e.LineupBuilder.getFiveOneSubSlots()) {
+        const p = base2[d.replacesSlot]?.player;
+        if (p && keepsStarting(p)) keep.set(p.fullName, d.role);
+      }
+    }
+    const lb = new e.LineupBuilder(training ? trainingRankings(e.rankAll, pool, prm, keep) : imposed.rankings);
     const { lineup } = lb.buildFiveOneLineup();
     const subSlots = e.LineupBuilder.getFiveOneSubSlots();
     const subs = lb.getSubstitutes(lineup, subSlots);
@@ -4456,6 +4469,7 @@ function waLineupBundle() {
         subs[j] = { ...subs[j], sub: real(subs[j].sub, d.role), reserve: real(subs[j].reserve, d.role) };
       }
       notes.push("entra\xEEnement : titulaires choisis pour leur marge de progression (points de stats encore \xE0 gagner, estim\xE9s) : " + ENGINE_SLOTS.filter((s) => lineup[s]).map((s) => `${lineup[s].player.fullName} ${Math.round(trainingRoom(lineup[s].player))}`).join(", ") + ".");
+      if (keep.size) notes.push("entra\xEEnement : titulaires de Base de 21 \xE0 26 ans qui progressent encore, gard\xE9s : " + [...keep.keys()].join(", ") + ".");
     }
     for (const [a, b] of SUB_PAIRS) {
       const ia = subSlots.findIndex((sl) => sl.replacesSlot === a);
@@ -5064,7 +5078,7 @@ Choix d'apr\xE8s le xRW du jeu (\xE9changes gagn\xE9s pour 100 services) pour le
   if (typeof document === "undefined") workerMain(engine, params_default, overlays, positions_5_1_default);
   else start(engine, params_default, overlays, positions_5_1_default, () => new Worker(URL.createObjectURL(
     new Blob(["(" + waLineupBundle.toString() + ")();"], { type: "text/javascript" })
-  )), "1.10.0");
+  )), "1.11.0");
 })();
 }
 waLineupBundle();
